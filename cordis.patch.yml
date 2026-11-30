@@ -1,0 +1,5 @@
+# DeepSeek Harness bundle layer: one browser module that paints the drape
+# behind the shell and adds its settings panel. No Harness source is patched.
+- insert:
+    - id: dsh-spectral-drape
+      name: dsh-spectral-drape

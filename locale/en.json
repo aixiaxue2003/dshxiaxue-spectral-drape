@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Spectral drape",
+    "description": "Paints a folding, glowing dot-matrix curtain behind the shell; pointer movement pushes the cloth and clicks ripple. Adjust dot size, folds, speed, colours and interaction from its settings panel.",
+    "detail": "docs/DETAIL.md"
+  }
+}
