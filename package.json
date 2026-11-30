@@ -1,6 +1,6 @@
 {
   "name": "dsh-spectral-drape",
-  "version": "0.11.4",
+  "version": "0.11.5",
   "private": true,
   "type": "module",
   "description": "Spectral Drape 闂?a glowing dot-matrix curtain folding behind the DeepSeek Harness shell.",

@@ -481,7 +481,7 @@ void main(){
         const p = state.params;
         const cssW = Math.max(1, window.innerWidth), cssH = Math.max(1, window.innerHeight);
         const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * perf.autoQ;
-        const budget = 2400000 * q * q;
+        const budget = 1900000 * q * q;
         let scale = Math.min(window.devicePixelRatio || 1, p.dprCap, Math.sqrt(budget / (cssW * cssH)));
         scale = Math.max(0.4, scale);
         const W = Math.max(1, Math.floor(cssW * scale));
@@ -571,7 +571,7 @@ void main(){
         let colsN = Math.max(8, Math.round(120 * p.density * aspect));
         let rowsN = Math.max(8, Math.round(120 * p.density));
         // dot count follows the quality slider only; auto quality trims pixels
-        const maxPts = 60000 * q * q;
+        const maxPts = 38000 * q * q;
         if (colsN * rowsN > maxPts) {
           const k = Math.sqrt(maxPts / (colsN * rowsN));
           colsN = Math.max(8, Math.floor(colsN * k));
