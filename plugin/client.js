@@ -47,6 +47,7 @@ window.__ModuleLoader__.load({
       mouseStrength: 0.8,
       rippleStrength: 0.9,
       critter: 1.0,
+      intro: 0,
       quality: 1,
       fpsCap: 60,
       wander: 0,
@@ -106,6 +107,7 @@ window.__ModuleLoader__.load({
           continue;
         }
         if (key === 'wander') { out.wander = raw.wander > 0.5 ? 1 : 0; continue; }
+        if (key === 'intro') { out.intro = raw.intro > 0.5 ? 1 : 0; continue; }
         const meta = metaOf(key);
         if (meta) out[key] = clamp(raw[key], meta[2], meta[3], DEFAULTS[key]);
       }
@@ -806,6 +808,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
       let last = 0;
       let panelOpen = false;
       let splashActive = false;
+      let mountFail = 0;
       let splashWarm = false;
       const cleanup = [];
 
@@ -860,7 +863,15 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         canvas.setAttribute('aria-hidden', 'true');
         drape = createDrape(canvas);
         const perf = drape && drape.getPerf ? drape.getPerf() : { autoQ: 1, fps: 60, slow: 0, warm: 0 };
-        if (!drape) { canvas.remove(); canvas = null; return false; }
+        if (!drape) {
+          canvas.remove(); canvas = null;
+          mountFail += 1;
+          if (mountFail <= 3 && enabled) {
+            window.setTimeout(() => { if (enabled && !drape) mountSurface(); }, 900 * mountFail);
+          }
+          return false;
+        }
+        mountFail = 0;
         drape.setParams(params);
         drape.resize();
         window.__sdrapeSpawnCreature = () => { try { drape.spawnCreature(); } catch { /* disposed */ } };
@@ -882,10 +893,18 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           drape.rippleAt((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1));
         }, { passive: true, capture: true });
         on(window, 'resize', () => { if (drape) drape.resize(); }, { passive: true });
+        canvas.addEventListener('webglcontextlost', (e) => {
+          e.preventDefault();
+          unmountSurface();
+          window.setTimeout(() => { if (enabled && !drape) mountSurface(); }, 700);
+        }, false);
 
         const tick = (now) => {
           raf = requestAnimationFrame(tick);
           if (!drape) return;
+          // self-heal: if the curtain is gone but the pause flag is still set,
+          // the background would stay black forever
+          if (splashActive && !document.getElementById(NS + '-splash')) splashActive = false;
           if (document.hidden) { last = now; return; }
           const p = params;
           const target = 1000 / Math.max(24, p.fpsCap || 30);
@@ -1404,7 +1423,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         mountShellCss();
         mountUi();
         applyEnabled();
-        mountSplash();
+        if (params.intro > 0.5) mountSplash();
       }
 
       function stop() {
