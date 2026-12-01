@@ -44,7 +44,6 @@ window.__ModuleLoader__.load({
       roll: 0,
       zoom: 1,
       speed: 0.7,
-      mouseStrength: 0.8,
       rippleStrength: 0.9,
       critter: 1.0,
       intro: 0,
@@ -79,7 +78,6 @@ window.__ModuleLoader__.load({
       ['roll', '旋转', -180, 180, 0.1, 1, 'fold'],
       ['zoom', '缩放', 0.4, 2.5, 0.001, 0.01, 'fold'],
       ['speed', '演化速度', 0, 2, 0.001, 0.01, 'motion'],
-      ['mouseStrength', '鼠标力度', 0, 2, 0.001, 0.01, 'motion'],
       ['rippleStrength', '涟漪力度', 0, 2, 0.001, 0.01, 'motion'],
       ['critter', '小小', 0, 3, 0.001, 0.01, 'motion'],
       ['quality', '渲染精度', 0.5, 1.5, 0.01, 0.05, 'perf'],
@@ -518,7 +516,6 @@ void main(){
       }
 
       const state = { W: 0, H: 0, dpr: 1, params: normalize(null), time: 0, ripT: 0 };
-      const mouse = { x: 0, y: 0, tx: 0, ty: 0, strength: 0 };
       const ripples = [];
       const rippleBuf = new Float32Array(40);
       const critter = makeCritter(ripples);
@@ -589,12 +586,6 @@ void main(){
         return [Math.max(-lim, Math.min(lim, x)), Math.max(-lim, Math.min(lim, y))];
       }
 
-      function pointerMove(nx, ny) {
-        const aspect = (state.W || 1) / (state.H || 1);
-        const [x, y] = screenToSurface(nx, ny, aspect);
-        mouse.tx = x; mouse.ty = y; mouse.strength = 1;
-      }
-      function pointerLeave() { mouse.strength = 0; }
       function rippleAt(nx, ny) {
         const p = state.params;
         const aspect = (state.W || 1) / (state.H || 1);
@@ -630,8 +621,6 @@ void main(){
         }
         rebuildGrid(colsN, rowsN);
 
-        mouse.x += (mouse.tx - mouse.x) * 0.35;
-        mouse.y += (mouse.ty - mouse.y) * 0.35;
 
         // slow wander: every visual value drifts on its own period, so the
         // surface never settles into one look; turning it off eases back.
@@ -677,7 +666,7 @@ void main(){
         const b = hex2rgb(p.baseColor), hi = hex2rgb(p.hiColor);
         gl.uniform3f(U.uBase, b[0], b[1], b[2]);
         gl.uniform3f(U.uHi, hi[0], hi[1], hi[2]);
-        gl.uniform3f(U.uMouse, mouse.x, mouse.y, mouse.strength * p.mouseStrength);
+        gl.uniform3f(U.uMouse, 0, 0, 0);   // hover does nothing; click ripples only
         gl.uniform4f(U.uCreature, creature.x, creature.y, creature.amp, creature.ang);
 
         const buf = rippleBuf;
@@ -704,7 +693,7 @@ void main(){
       }
 
       // debug / preview hook: force a visit now (optional overrides for checking)
-      return { mode: 'webgl', render, resize, setParams, pointerMove, pointerLeave, rippleAt, spawnCreature: critter.spawn, dispose, getFps: () => perf.fps, getPerf: () => perf,
+      return { mode: 'webgl', render, resize, setParams, rippleAt, spawnCreature: critter.spawn, dispose, getFps: () => perf.fps, getPerf: () => perf,
         getStats: () => ({
           mode: 'webgl', points: count, cols, rows,
           canvas: [state.W, state.H], fps: perf.fps, autoQ: perf.autoQ,
@@ -748,14 +737,12 @@ void main(){
       const N = 128;
       const diff = new Float32Array(N + 1);   // x^1.2 over 0..1
       const crest = new Float32Array(N + 1);  // exp(-((t*2-1)*5.6)^2) over 0..1
-      const hump = new Float32Array(N + 1);   // exp(-u*1.8) over 0..1
       for (let i = 0; i <= N; i++) {
         diff[i] = Math.pow(i / N, 1.2);
         const t = (i / N) * 2 - 1;
         crest[i] = Math.exp(-(t * 5.6) * (t * 5.6));
-        hump[i] = Math.exp(-(i / N) * 1.8);
       }
-      return { diff, crest, hump, n: N };
+      return { diff, crest, n: N };
     })();
 
     function d2fract(x) { return x - Math.floor(x); }
@@ -877,7 +864,6 @@ void main(){
         wanderAmt: 0, field: null, fieldDirty: true, bakeAt: 0, palKey: '',
         cols: 0, rows: 0,
       };
-      const mouse = { x: 0, y: 0, tx: 0, ty: 0, strength: 0 };
       const ripples = [];
       const critter = makeCritter(ripples);
       const creature = critter.creature;
@@ -930,7 +916,6 @@ void main(){
           }
         }
       }
-
       function resize() {
         // 1x by design: the brief forbids multiplying the fill cost by DPR
         const W = Math.max(1, Math.floor(window.innerWidth));
@@ -1000,11 +985,6 @@ void main(){
         return [Math.max(-lim, Math.min(lim, x)), Math.max(-lim, Math.min(lim, y))];
       }
 
-      function pointerMove(nx, ny) {
-        const [x, y] = screenToSurface(nx, ny);
-        mouse.tx = x; mouse.ty = y; mouse.strength = 1;
-      }
-      function pointerLeave() { mouse.strength = 0; }
       function rippleAt(nx, ny) {
         const [x, y] = screenToSurface(nx, ny);
         ripples.push({ x, y, t: state.ripT, amp: state.params.rippleStrength });
@@ -1024,7 +1004,6 @@ void main(){
           resize();
           ensureField();
           const W = state.W, H = state.H, aspect = state.aspect;
-
           ctx.globalCompositeOperation = 'source-over';
           ctx.setTransform(1, 0, 0, 1, 0, 0);
           ctx.fillStyle = p.bgColor;
@@ -1034,7 +1013,7 @@ void main(){
           const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * (perf.autoQ || 1);
           let cols = Math.max(8, Math.round(120 * p.density * aspect));
           let rows = Math.max(8, Math.round(120 * p.density));
-          const maxPts = Math.min(MAXP, Math.round(22000 * q * q));
+          const maxPts = Math.min(MAXP, Math.round(23000 * q * q));
           if (cols * rows > maxPts) {
             const kk = Math.sqrt(maxPts / (cols * rows));
             cols = Math.max(8, Math.floor(cols * kk));
@@ -1087,9 +1066,6 @@ void main(){
             RIPA[nRip] = Math.exp(-age * 1.45) * r.amp * 1.15;
             nRip++;
           }
-          const mouseStr = mouse.strength * p.mouseStrength;
-          mouse.x += (mouse.tx - mouse.x) * 0.35;
-          mouse.y += (mouse.ty - mouse.y) * 0.35;
 
           // ---- field sampling window (drift stays inside the baked padding)
           const field = state.field;
@@ -1134,7 +1110,7 @@ void main(){
           let nd = 0;
           const lx = D2_LIGHT[0], ly = D2_LIGHT[1], lz = D2_LIGHT[2];
           const cScale = 0.75 + colorShift * 0.5;
-          const sizeBase = (p.pointSize * 6.6 * (H / 1080)) / (4.2 / 6);
+          const sizeBase = (p.pointSize * 7.4 * (H / 1080)) / (4.2 / 6);
           const depthAmp = depth * amp;
 
           for (let j = 0; j < rows; j++) {
@@ -1153,17 +1129,10 @@ void main(){
               const w01 = (1 - fx) * fy, w11 = fx * fy;
               let h = hT[c0] * w00 + hT[c0 + 1] * w10 + hT[rowB + ci] * w01 + hT[rowB + ci + 1] * w11;
 
-              // interaction field: pointer bump + click rings (also used for
-              // the brightness, exactly like the shader's rippleField)
+              // interaction field: click rings only. Hovering the cloth does
+              // nothing on purpose — the pointer used to push a soft bump and
+              // it read as a bright ring following the cursor.
               let rip = 0;
-              if (mouseStr > 0.002) {
-                const dx = wx - mouse.x, dy = wy - mouse.y;
-                const r2 = dx * dx + dy * dy;
-                if (r2 < 2.0) {
-                  const u = r2 * 1.8;
-                  rip += mouseStr * 0.55 * D2_LUT.hump[u > 1 ? 128 : (u * 128) | 0];
-                }
-              }
               for (let r = 0; r < nRip; r++) {
                 const dx = wx - RIPX[r], dy = wy - RIPY[r];
                 const d = Math.sqrt(dx * dx + dy * dy) - RIPF[r];
@@ -1237,8 +1206,8 @@ void main(){
           }
 
 
-          // ---- counting sort into brightness buckets, then one fillStyle
-          // per bucket (the dots themselves are plain fillRect)
+          // ---- counting sort into brightness buckets, then one style run
+          // per bucket (the dots are plain fillRect on the low-res layer)
           CNT.fill(0);
           for (let k = 0; k < nd; k++) CNT[PB[k]]++;
           let acc = 0;
@@ -1248,21 +1217,23 @@ void main(){
             SRT[at] = PX[k]; SRT[at + 1] = PY[k]; SRT[at + 2] = PS[k];
             OFF[bk]++;
           }
-          // One additive rect per dot, one fillStyle per brightness bucket.
-          // A blurred halo pass was measured at +20ms on a CPU rasterizer (the
-          // extra translucent rects defeat canvas batching), so the soft glow
-          // is traded away on purpose; the lattice still reads the same.
+          // One additive sprite per dot, one style run per brightness bucket.
           ctx.globalCompositeOperation = 'lighter';
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          const TAU = 6.2832;
           let at = 0;
           for (let bk = 0; bk < D2_BUCKETS; bk++) {
             const c = CNT[bk];
             if (!c) { continue; }
             ctx.fillStyle = PAL[bk];
+            ctx.beginPath();
             for (let k = 0; k < c; k++, at++) {
               const o = at * 3;
-              const s = SRT[o + 2], half = s * 0.5;
-              ctx.fillRect(SRT[o] - half, SRT[o + 1] - half, s, s);
+              const r = SRT[o + 2] > 0.55 ? SRT[o + 2] * 0.5 : 0.275;
+              ctx.moveTo(SRT[o] + r, SRT[o + 1]);
+              ctx.arc(SRT[o], SRT[o + 1], r, 0, TAU);
             }
+            ctx.fill();
           }
           ctx.globalCompositeOperation = 'source-over';
 
@@ -1289,7 +1260,7 @@ void main(){
       return {
         mode: '2d',
         render, resize, setParams,
-        pointerMove, pointerLeave, rippleAt,
+        rippleAt,
         spawnCreature: critter.spawn,
         dispose,
         getFps: () => perf.fps,
@@ -1618,11 +1589,6 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         if (root && root.parentNode === host) host.insertBefore(canvas, root);
         else host.insertBefore(canvas, host.firstChild);
 
-        onSurface(window, 'pointermove', (e) => {
-          if (!drape) return;
-          drape.pointerMove((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1));
-        }, { passive: true, capture: true });
-        onSurface(window, 'pointerleave', () => { if (drape) drape.pointerLeave(); }, { passive: true, capture: true });
         onSurface(window, 'pointerdown', (e) => {
           if (!drape) return;
           const t = e.target;
