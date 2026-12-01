@@ -566,7 +566,26 @@ void main(){
         gl.uniform4fv(U.uRipples, buf);
         gl.uniform1i(U.uRippleCount, n);
         gl.drawArrays(gl.POINTS, 0, count);
-        if (checkGlError && gl.getError() !== gl.NO_ERROR) return false;
+        // First-frame sanity check. A context that comes up and draws nothing
+        // is just as broken as a dead one (that is exactly what this machine's
+        // GPU stack did), and it would otherwise flip the shell translucent on
+        // top of an empty canvas. Read two thin bands back and require some
+        // lit pixels; runs once, on the first frame only.
+        if (checkGlError) {
+          if (gl.getError() !== gl.NO_ERROR) return false;
+          const bandH = Math.min(24, H);
+          const band = new Uint8Array(W * bandH * 4);
+          let lit = 0;
+          for (const fy of [0.30, 0.70]) {
+            const y = Math.max(0, Math.min(H - bandH, Math.round(H * fy - bandH * 0.5)));
+            gl.readPixels(0, y, W, bandH, gl.RGBA, gl.UNSIGNED_BYTE, band);
+            for (let i = 0; i < band.length; i += 4) {
+              if (band[i] + band[i + 1] + band[i + 2] > 40) { lit++; if (lit > 24) break; }
+            }
+            if (lit > 24) break;
+          }
+          if (lit <= 24) return false;
+        }
         return !gl.isContextLost();
         } catch {
           return false;
@@ -2148,7 +2167,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
     exports.inject = [];
     // Both renderers are exported so app/index2d.html (and the test harness)
     // can drive the Canvas 2D drape directly, without the DSH shell.
-    exports.__internals = { createDrape, createDrape2D, normalize, DEFAULTS };
+    exports.__internals = { createDrape, createDrapeLadder, createDrape2D, probeGL, GL_VARIANTS, normalize, DEFAULTS, SLIDERS, SECTIONS };
     exports.apply = function apply(ctx) {
       // A page can re-apply the bundle without unloading the previous instance
       // (HMR, edits, reinstalls). Stop the old one first: stacked rAF loops
