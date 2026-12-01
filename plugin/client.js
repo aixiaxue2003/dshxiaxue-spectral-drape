@@ -313,6 +313,8 @@ void main(){
     // A 2×2 canvas is enough to ask a driver whether it will give us WebGL at
     // all, but the *real* canvas can also fail on size/memory. So every variant
     // is tried on a throwaway canvas and only the winner is bound for real.
+    // why the last WebGL attempt died: 'context' | 'shader' | 'program' | ''
+    let glFail = '';
     const GL_VARIANTS = [
       ['high-performance', { antialias: false, alpha: true, premultipliedAlpha: false, depth: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false }],
       ['default', { antialias: false, alpha: true, premultipliedAlpha: false, depth: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false }],
@@ -338,7 +340,7 @@ void main(){
       } catch {
         return null;
       }
-      if (!gl || gl.isContextLost()) return null;
+      if (!gl || gl.isContextLost()) { glFail = 'context'; return null; }
 
       function compile(type, src) {
         const s = gl.createShader(type);
@@ -351,9 +353,19 @@ void main(){
         }
         return s;
       }
-      const vs = compile(gl.VERTEX_SHADER, VS);
-      const fs = compile(gl.FRAGMENT_SHADER, FS);
+      // Weak / ancient drivers refuse `highp` in the fragment stage; retry the
+      // same program at mediump before giving up on WebGL entirely.
+      let vs = compile(gl.VERTEX_SHADER, VS);
+      let fs = compile(gl.FRAGMENT_SHADER, FS);
       if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        vs = compile(gl.VERTEX_SHADER, VS.replace(/precision highp float;/g, 'precision mediump float;'));
+        fs = compile(gl.FRAGMENT_SHADER, FS.replace(/precision highp float;/g, 'precision mediump float;'));
+        if (vs && fs) glFail = 'shader-mediump';
+      }
+      if (!vs || !fs) {
+        glFail = 'shader';
         if (vs) gl.deleteShader(vs);
         if (fs) gl.deleteShader(fs);
         return null;
@@ -368,6 +380,7 @@ void main(){
       gl.attachShader(prog, fs);
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        glFail = 'program';
         gl.deleteProgram(prog);
         gl.deleteShader(vs);
         gl.deleteShader(fs);
@@ -575,16 +588,18 @@ void main(){
           if (gl.getError() !== gl.NO_ERROR) return false;
           const bandH = Math.min(24, H);
           const band = new Uint8Array(W * bandH * 4);
+          const bgv = hex2rgb(state.params.bgColor);
+          const bgSum = Math.round((bgv[0] + bgv[1] + bgv[2]) * 255);
           let lit = 0;
           for (const fy of [0.30, 0.70]) {
             const y = Math.max(0, Math.min(H - bandH, Math.round(H * fy - bandH * 0.5)));
             gl.readPixels(0, y, W, bandH, gl.RGBA, gl.UNSIGNED_BYTE, band);
             for (let i = 0; i < band.length; i += 4) {
-              if (band[i] + band[i + 1] + band[i + 2] > 40) { lit++; if (lit > 24) break; }
+              if (band[i] + band[i + 1] + band[i + 2] > bgSum + 10) { lit++; if (lit > 8) break; }
             }
-            if (lit > 24) break;
+            if (lit > 8) break;
           }
-          if (lit <= 24) return false;
+          if (lit <= 8) { glFail = 'blank'; return false; }
         }
         return !gl.isContextLost();
         } catch {
@@ -1197,13 +1212,18 @@ void main(){
     // winner. Cheap machines can be refused on 'high-performance' or on a large
     // canvas, so a smaller canvas is one of the things this ladder buys.
     function createDrapeLadder() {
+      glFail = '';
       for (const [name, opts] of GL_VARIANTS) {
+        glFail = glFail || 'context';
         if (!probeGL(opts)) continue;
         const cv = document.createElement('canvas');
         cv.id = NS + '-canvas';
         cv.setAttribute('aria-hidden', 'true');
         const d = createDrape(cv, opts);
-        if (d) return { canvas: cv, drape: d, variant: name };
+        if (d) {
+          if (glFail === 'context') glFail = '';
+          return { canvas: cv, drape: d, variant: name };
+        }
         cv.remove();
       }
       return null;
@@ -1392,7 +1412,9 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           el.textContent = '状态：已停用';
           if (row) row.classList.remove('err');
         } else if (surfaceReady) {
-          el.textContent = '状态：运行中 (' + (renderMode === '2d' ? 'Canvas 3D-lite' : 'WebGL') + ')';
+          el.textContent = renderMode === '2d'
+            ? '状态：运行中 (Canvas 3D-lite · webgl 失败: ' + (glFail || 'unknown') + ')': 
+            '状态：运行中 (WebGL)';
           if (row) row.classList.remove('err');
         } else if (surfaceError) {
           el.textContent = '状态：已安全回滚 (' + surfaceError + ')';
@@ -1506,7 +1528,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           if (drape) {
             forced2D = true;
             fallbacks++;
-            if (mode === 'webgl') console.warn('[dshxiaxue] webgl init fail -> canvas 2d fallback');
+            if (mode === 'webgl') console.warn('[dshxiaxue] webgl init fail (' + glFail + ') -> canvas 2d fallback');
           }
         }
         const perf = drape && drape.getPerf ? drape.getPerf() : { autoQ: 1, fps: 60, slow: 0, warm: 0 };
@@ -1592,7 +1614,14 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
             surfaceError = '';
             mountShellCss();
             canvas?.classList.add('ready');
-            console.info('[dshxiaxue] ' + renderMode + ' ok (fps=' + Math.round(perf.fps || 60) + ')');
+            console.info('[dshxiaxue] ' + renderMode + ' ok (fps=' + Math.round(perf.fps || 60) + ', gl=' + (glVariant || '-') + ', glFail=' + (glFail || '-') + ')');
+            try {
+              localStorage.setItem('sdrape:diag', JSON.stringify({
+                mode: renderMode, glVariant, glFail,
+                canvas: [canvas ? canvas.width : 0, canvas ? canvas.height : 0], at: new Date().toISOString(),
+                ua: navigator.userAgent.slice(-60),
+              }));
+            } catch { /* storage blocked */ }
             updateStatusUi();
           }
           if (now - perf.warm > 2500) {
