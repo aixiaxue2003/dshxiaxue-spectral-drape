@@ -51,6 +51,10 @@ window.__ModuleLoader__.load({
       quality: 1,
       fpsCap: 60,
       wander: 0,
+      // 'auto' uses WebGL and drops to the Canvas 2D renderer when WebGL is
+      // unavailable or dies; 'webgl' / '2d' pin one renderer (testing, and a
+      // machine whose GPU stack is known to be broken).
+      renderer: 'auto',
     });
 
     // [key, label, min, max, sliderStep, fineStep, section]
@@ -108,6 +112,10 @@ window.__ModuleLoader__.load({
         }
         if (key === 'wander') { out.wander = raw.wander > 0.5 ? 1 : 0; continue; }
         if (key === 'intro') { out.intro = raw.intro > 0.5 ? 1 : 0; continue; }
+        if (key === 'renderer') {
+          out.renderer = (raw.renderer === 'webgl' || raw.renderer === '2d') ? raw.renderer : 'auto';
+          continue;
+        }
         const meta = metaOf(key);
         if (meta) out[key] = clamp(raw[key], meta[2], meta[3], DEFAULTS[key]);
       }
@@ -320,29 +328,161 @@ void main(){
 }
 `;
 
+    // 小小: a tiny fish that surfaces here and there under the cloth, like
+    // whack-a-mole — it rises, drifts a little, sinks, and pops up somewhere
+    // else. Each surfacing leaves a very light ripple. Shared by both
+    // renderers, so the WebGL and the Canvas 2D path behave identically.
+    function makeCritter(ripples) {
+      const creature = {
+        on: false, x: 0, y: 0, ang: 0, amp: 0, next: 60 + Math.random() * 240,
+        at: 0, spot: 0, turns: 3, until: 0, boost: 1, fixed: null, gone: false,
+        // per-visit phase for the surge. Must be a number: it used to be
+        // missing, which made Math.sin(NaN) poison x/y and blank the cloth.
+        seed: Math.random() * 6.2832,
+      };
+      function nextVisit(t) {
+        creature.next = t + 180 + Math.pow(Math.random(), 0.7) * 2400;
+      }
+      function surfRipple(t, amp) {
+        ripples.push({ x: creature.x, y: creature.y, t: t + 0.30, amp: amp });
+        if (ripples.length > 6) ripples.shift();
+      }
+      function placeCreature(t) {
+        creature.x = (Math.random() - 0.5) * 5.0;
+        creature.y = (Math.random() - 0.5) * 3.2;
+        creature.turns = 12 + Math.floor(Math.random() * 14);
+        creature.ang = Math.random() * Math.PI * 2;
+        creature.at = t;
+        creature.spot = 0;
+        creature.gone = false;
+        creature.seed = Math.random() * 6.2832;
+        surfRipple(t, 0.09);
+      }
+      // debug / preview hook: force a visit now (optional overrides)
+      function spawn(opts) {
+        creature.next = 0;
+        creature.on = false;
+        creature.boost = opts && opts.amp ? opts.amp : 1;
+        creature.fixed = opts || null;
+      }
+      function update(dt, t, base) {
+        if (!creature.on) {
+          if (t < creature.next) return;
+          creature.on = true;
+          const fx = creature.fixed;
+          if (fx) {
+            creature.x = typeof fx.x === 'number' ? fx.x : 0;
+            creature.y = typeof fx.y === 'number' ? fx.y : 0;
+            creature.ang = typeof fx.ang === 'number' ? fx.ang : 0;
+            creature.boost = fx.amp || 1;
+            creature.turns = 99;
+            creature.until = t + (typeof fx.life === 'number' ? fx.life : 20);
+            creature.at = t;
+            creature.spot = 0;
+            // the explicit visit must not keep the previous NaN/edge state
+            creature.seed = Math.random() * 6.2832;
+            surfRipple(t, 0.16);
+          } else {
+            creature.boost = 1;
+            creature.turns = 12 + Math.floor(Math.random() * 14);
+            creature.until = t + 600;
+            placeCreature(t);
+          }
+        }
+        // one beat: arch up (1.0s) -> push forward (7.0s) -> drop dead (0.18s)
+        // -> a ripple spreads from where it vanished -> reappear elsewhere
+        const RISE = 1.0, TRAVEL = 7.0, DROP = 0.18, GAP = 0.90;
+        const local = t - creature.at;
+        let env = 0;
+        if (local < RISE) env = local / RISE;
+        else if (local < RISE + TRAVEL) env = 1;
+        else if (local < RISE + TRAVEL + DROP) env = 1 - (local - RISE - TRAVEL) / DROP;
+        // the hump crawls forward while it is up; it surges and eases,
+        // never a constant cruise
+        const surge = 0.60 + 1.00 * (0.5 + 0.5 * Math.sin(t * 0.55 + creature.seed * 1.7));
+        creature.x += Math.cos(creature.ang) * 0.42 * surge * dt * env;
+        creature.y += Math.sin(creature.ang) * 0.33 * surge * dt * env;
+
+        if (!creature.gone && local >= RISE + TRAVEL + DROP) {
+          creature.gone = true;
+          surfRipple(t + 0.04, 0.40);       // the splash it leaves behind
+        }
+        creature.amp = base * 0.32 * (creature.boost || 1) * Math.max(0, env);
+
+        if (local >= RISE + TRAVEL + DROP + GAP) {
+          creature.gone = false;
+          if (creature.fixed) {
+            if (t > creature.until) {
+              creature.on = false;
+              creature.amp = 0;
+              nextVisit(t);
+              return;
+            }
+            creature.at = t;
+            creature.x += Math.cos(creature.ang) * 0.6;
+            creature.y += Math.sin(creature.ang) * 0.45;
+            creature.x = Math.max(-2.8, Math.min(2.8, creature.x));
+            creature.y = Math.max(-1.9, Math.min(1.9, creature.y));
+            creature.ang += (Math.random() - 0.5) * 1.6;
+          } else {
+            creature.spot++;
+            if (creature.spot > creature.turns) {
+              creature.on = false;
+              creature.amp = 0;
+              nextVisit(t);
+              return;
+            }
+            placeCreature(t);
+          }
+        }
+      }
+      return { creature, update, spawn };
+    }
+
     // --------------------------------------------------------------- renderer
     function createDrape(canvas) {
-      const gl = canvas.getContext('webgl', {
-        antialias: false, alpha: true, premultipliedAlpha: false,
-        depth: false, powerPreference: 'high-performance',
-      });
-      if (!gl) return null;
+      let gl = null;
+      try {
+        gl = canvas.getContext('webgl', {
+          antialias: false, alpha: true, premultipliedAlpha: false,
+          depth: false, powerPreference: 'high-performance',
+        });
+      } catch {
+        return null;
+      }
+      if (!gl || gl.isContextLost()) return null;
 
       function compile(type, src) {
         const s = gl.createShader(type);
+        if (!s) return null;
         gl.shaderSource(s, src);
         gl.compileShader(s);
         if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-          console.warn('[spectral-drape] shader', gl.getShaderInfoLog(s));
+          gl.deleteShader(s);
+          return null;
         }
         return s;
       }
+      const vs = compile(gl.VERTEX_SHADER, VS);
+      const fs = compile(gl.FRAGMENT_SHADER, FS);
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return null;
+      }
       const prog = gl.createProgram();
-      gl.attachShader(prog, compile(gl.VERTEX_SHADER, VS));
-      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, FS));
+      if (!prog) {
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        return null;
+      }
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
       gl.linkProgram(prog);
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-        console.warn('[spectral-drape] program', gl.getProgramInfoLog(prog));
+        gl.deleteProgram(prog);
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
         return null;
       }
       gl.useProgram(prog);
@@ -381,101 +521,8 @@ void main(){
       const mouse = { x: 0, y: 0, tx: 0, ty: 0, strength: 0 };
       const ripples = [];
       const rippleBuf = new Float32Array(40);
-      // a rare thing living under the cloth; 3–43 min between visits
-      // 小小: a tiny fish that surfaces here and there under the cloth, like
-      // whack-a-mole — it rises, drifts a little, sinks, and pops up somewhere
-      // else. Each surfacing leaves a very light ripple.
-      const creature = {
-        on: false, x: 0, y: 0, ang: 0, amp: 0, next: 60 + Math.random() * 240,
-        at: 0, spot: 0, turns: 3, until: 0, boost: 1, fixed: null,
-      };
-      function nextVisit(t) {
-        creature.next = t + 180 + Math.pow(Math.random(), 0.7) * 2400;
-      }
-      function surfRipple(t, amp) {
-        ripples.push({ x: creature.x, y: creature.y, t: t + 0.30, amp: amp });
-        if (ripples.length > 6) ripples.shift();
-      }
-      function placeCreature(t) {
-        creature.x = (Math.random() - 0.5) * 5.0;
-        creature.y = (Math.random() - 0.5) * 3.2;
-        creature.turns = 12 + Math.floor(Math.random() * 14);
-        creature.ang = Math.random() * Math.PI * 2;
-        creature.at = t;
-        creature.spot = 0;
-        creature.gone = false;
-        surfRipple(t, 0.09);
-      }
-      function updateCreature(dt, t) {
-        const base = (state.params.critter != null ? state.params.critter : 1.0);
-        if (!creature.on) {
-          if (t < creature.next) return;
-          creature.on = true;
-          const fx = creature.fixed;
-          if (fx) {
-            creature.x = typeof fx.x === 'number' ? fx.x : 0;
-            creature.y = typeof fx.y === 'number' ? fx.y : 0;
-            creature.ang = typeof fx.ang === 'number' ? fx.ang : 0;
-            creature.boost = fx.amp || 1;
-            creature.turns = 99;
-            creature.until = t + (typeof fx.life === 'number' ? fx.life : 20);
-            creature.at = t;
-            creature.spot = 0;
-            surfRipple(t, 0.16);
-          } else {
-            creature.boost = 1;
-            creature.turns = 12 + Math.floor(Math.random() * 14);
-            creature.until = t + 600;
-            placeCreature(t);
-          }
-        }
-        // one beat: arch up (1.2s) -> push forward (3.4s) -> drop dead (0.16s)
-        // -> a ripple spreads from where it vanished -> reappear elsewhere
-        const RISE = 1.0, TRAVEL = 7.0, DROP = 0.18, GAP = 0.90;
-        const local = t - creature.at;
-        let env = 0;
-        if (local < RISE) env = local / RISE;
-        else if (local < RISE + TRAVEL) env = 1;
-        else if (local < RISE + TRAVEL + DROP) env = 1 - (local - RISE - TRAVEL) / DROP;
-        // the hump crawls forward while it is up
-        // it surges and eases: never a constant cruise
-        const surge = 0.60 + 1.00 * (0.5 + 0.5 * Math.sin(t * 0.55 + creature.seed * 1.7));
-        creature.x += Math.cos(creature.ang) * 0.42 * surge * dt * env;
-        creature.y += Math.sin(creature.ang) * 0.33 * surge * dt * env;
-
-        if (!creature.gone && local >= RISE + TRAVEL + DROP) {
-          creature.gone = true;
-          surfRipple(t + 0.04, 0.40);       // the splash it leaves behind
-        }
-        creature.amp = base * 0.32 * (creature.boost || 1) * Math.max(0, env);
-
-        if (local >= RISE + TRAVEL + DROP + GAP) {
-          creature.gone = false;
-          if (creature.fixed) {
-            if (t > creature.until) {
-              creature.on = false;
-              creature.amp = 0;
-              nextVisit(t);
-              return;
-            }
-            creature.at = t;
-            creature.x += Math.cos(creature.ang) * 0.6;
-            creature.y += Math.sin(creature.ang) * 0.45;
-            creature.x = Math.max(-2.8, Math.min(2.8, creature.x));
-            creature.y = Math.max(-1.9, Math.min(1.9, creature.y));
-            creature.ang += (Math.random() - 0.5) * 1.6;
-          } else {
-            creature.spot++;
-            if (creature.spot > creature.turns) {
-              creature.on = false;
-              creature.amp = 0;
-              nextVisit(t);
-              return;
-            }
-            placeCreature(t);
-          }
-        }
-      }
+      const critter = makeCritter(ripples);
+      const creature = critter.creature;
 
       const perf = { autoQ: 1, fps: 60, slow: 0, warm: 0, lastQ: 0 };
       perf.warm = performance.now();
@@ -556,12 +603,14 @@ void main(){
         if (ripples.length > 10) ripples.shift();
       }
 
-      function render(dt) {
+      function render(dt, checkGlError) {
+        if (gl.isContextLost()) return false;
+        try {
         const p = state.params;
         state.time += dt;
         // ripple age rides on the speed slider; the cloth keeps its own clock
         state.ripT += dt * (0.35 + 0.9 * p.speed);
-        updateCreature(dt, state.time);
+        critter.update(dt, state.time, state.params.critter);
         resize();
         const W = state.W, H = state.H;
         const bg = hex2rgb(p.bgColor);
@@ -640,6 +689,11 @@ void main(){
         gl.uniform4fv(U.uRipples, buf);
         gl.uniform1i(U.uRippleCount, n);
         gl.drawArrays(gl.POINTS, 0, count);
+        if (checkGlError && gl.getError() !== gl.NO_ERROR) return false;
+        return !gl.isContextLost();
+        } catch {
+          return false;
+        }
       }
 
       function dispose() {
@@ -650,14 +704,603 @@ void main(){
       }
 
       // debug / preview hook: force a visit now (optional overrides for checking)
-      function spawnCreature(opts) {
-        creature.next = 0;
-        creature.on = false;
-        creature.boost = opts && opts.amp ? opts.amp : 1;
-        creature.fixed = opts || null;
+      return { mode: 'webgl', render, resize, setParams, pointerMove, pointerLeave, rippleAt, spawnCreature: critter.spawn, dispose, getFps: () => perf.fps, getPerf: () => perf,
+        getStats: () => ({
+          mode: 'webgl', points: count, cols, rows,
+          canvas: [state.W, state.H], fps: perf.fps, autoQ: perf.autoQ,
+          creature: { on: creature.on, amp: creature.amp, x: creature.x, y: creature.y },
+        }) };
+    }
+
+    // ------------------------------------------------------------ 2D drape
+    // Canvas 2D fallback for machines where WebGL never comes up. Nothing on
+    // this path touches a WebGL context, a shader or a GPU-only API.
+    //
+    // The cloth is baked once per look-change into a height field (height plus
+    // the surface slope of the same fold maths the shader uses), sampled
+    // bilinearly every frame, projected with the same camera, and drawn as
+    // brightness-bucketed 1x fillRect dots with additive ('lighter') blending.
+    // Motion comes from drifting the sampling window plus a slow amplitude
+    // breath, so no per-frame noise has to be evaluated.
+    const D2 = Object.freeze({
+      MAX_POINTS: 24000,   // hard ceiling from the brief (25k), shared budget
+      TEX_W: 192,          // baked field resolution (padded, see PAD)
+      TEX_H: 136,
+      PAD: 0.16,           // field margin so the window can drift and return
+      BANDS: 8,            // colour steps between base and highlight
+      LEVELS: 8,           // brightness steps
+      DRIFT_X: 0.105,
+      DRIFT_Y: 0.085,
+    });
+    const D2_BUCKETS = D2.BANDS * D2.LEVELS;
+    const D2_LIGHT = [-0.29399, 0.45081, 0.84279]; // normalize(-0.30, 0.46, 0.86)
+
+    // Small tables: the bake and the per-dot loop must not call Math.sin/exp.
+    const D2_SIN = (() => {
+      const n = 1024, out = new Float32Array(n);
+      for (let i = 0; i < n; i++) out[i] = Math.sin((i / n) * Math.PI * 2);
+      return out;
+    })();
+    const D2_SIN_INDEX = 1024 / (Math.PI * 2);
+    const d2sin = (x) => D2_SIN[(((x * D2_SIN_INDEX) | 0) & 1023)];
+
+    const D2_LUT = (() => {
+      const N = 128;
+      const diff = new Float32Array(N + 1);   // x^1.2 over 0..1
+      const crest = new Float32Array(N + 1);  // exp(-((t*2-1)*5.6)^2) over 0..1
+      const hump = new Float32Array(N + 1);   // exp(-u*1.8) over 0..1
+      for (let i = 0; i <= N; i++) {
+        diff[i] = Math.pow(i / N, 1.2);
+        const t = (i / N) * 2 - 1;
+        crest[i] = Math.exp(-(t * 5.6) * (t * 5.6));
+        hump[i] = Math.exp(-(i / N) * 1.8);
+      }
+      return { diff, crest, hump, n: N };
+    })();
+
+    function d2fract(x) { return x - Math.floor(x); }
+    function d2hash(x, y) {
+      const px = d2fract(x * 127.1), py = d2fract(y * 311.7);
+      const d = px * (px + 34.5) + py * (py + 34.5);
+      return d2fract((px + d) * (py + d));
+    }
+    function d2smooth(a, b, x) {
+      if (x <= a) return 0;
+      if (x >= b) return 1;
+      const t = (x - a) / (b - a);
+      return t * t * (3 - 2 * t);
+    }
+    function d2noise(x, y) {
+      const ix = Math.floor(x), iy = Math.floor(y);
+      let fx = x - ix, fy = y - iy;
+      fx = fx * fx * (3 - 2 * fx);
+      fy = fy * fy * (3 - 2 * fy);
+      const a = d2hash(ix, iy), b = d2hash(ix + 1, iy);
+      const c = d2hash(ix, iy + 1), d = d2hash(ix + 1, iy + 1);
+      const top = a + (b - a) * fx;
+      const bot = c + (d - c) * fx;
+      return top + (bot - top) * fy;
+    }
+
+    // Second fold system at a different angle (ported from the shader).
+    function d2fold2(px, py, P) {
+      const f = P.freq, seed = P.seed;
+      const a = d2sin((px * 0.56 + py * 0.83) * f * 1.55 + 0.55 * d2sin(px * 1.2) + seed * 3.0);
+      const b = d2sin((px * -0.83 + py * 0.56) * f * 2.10 - 0.40 * d2sin(py * 1.5) + seed * 1.7);
+      return 0.78 * a + 0.40 * b;
+    }
+
+    // Irregular pits: a warped low-frequency field decides where the cloth
+    // sags, a second field cuts isolated deep hollows (t = 0, so the slow
+    // drift terms are folded into the seed instead of animated here).
+    function d2pits(px, py, P) {
+      const rough = P.rough, seed = P.seed;
+      const bx = px * 0.78 + seed * 1.3;
+      const by = py * 0.78 + seed * 1.3 + (0.5 + 0.5 * rough);
+      const w = d2noise(bx * 0.55 + 3.1, by * 0.55 + 9.7) - 0.5;
+      const k = 0.55 + 1.5 * rough;
+      const qx = bx + w * k * 0.92;
+      const qy = by + w * k * -0.72;
+      const broad = d2noise(qx * 0.85 + 1.7, qy * 0.85 + 4.4);
+      const pits = d2noise(qx * 1.75 + 21.0, qy * 1.75 + 3.0);
+      return (broad - 0.5) * 1.5 - (1 - d2smooth(0.12, 0.60, pits)) * (0.75 + 1.15 * rough);
+    }
+
+    // Static part of the shader's height(): the time-varying folds are
+    // replaced by drifting the sample window (see render()).
+    function d2height(px, py, P) {
+      const seed = P.seed, freq = P.freq, rough = P.rough;
+      const warp = 0.55 * d2sin(py * freq * 0.30 + seed * 2.0);
+      const mainF = d2sin(px * freq * 0.95 + warp + seed * 2.0
+        + rough * 0.85 * d2sin(py * 0.63 + px * 0.41));
+      const cross = d2sin(py * freq * 0.55 + seed * 3.0);
+      const ribs = d2sin(px * P.threads * 6.0 + py * 0.35 + seed);
+      let h = 0.95 * mainF + 0.24 * cross + 0.022 * ribs;
+      h += 0.22 * d2sin((px * 0.3 + py * 0.7) * freq * 0.7 + seed * 1.3);
+      h += P.pit * d2fold2(px, py, P);
+      if (P.dent > 0.001) h += P.dent * d2pits(px, py, P);
+      return h;
+    }
+
+    function d2fieldKey(P, aspect) {
+      return [
+        P.width.toFixed(3), aspect.toFixed(3), P.freq.toFixed(3),
+        P.threads.toFixed(3), P.pit.toFixed(3), P.dent.toFixed(3),
+        P.rough.toFixed(3), P.seed.toFixed(2),
+      ].join('|');
+    }
+
+    // Bake height + slope over the padded cloth domain. The field is
+    // world-space (so width/frequency/aspect keep their meaning) and the
+    // sampling window drifts inside the padding.
+    function d2bakeField(P, aspect) {
+      const TW = D2.TEX_W, TH = D2.TEX_H, PAD = D2.PAD;
+      const span = 1 + 2 * PAD;
+      const h = new Float32Array(TW * TH);
+      const gx = new Float32Array(TW * TH);
+      const gy = new Float32Array(TW * TH);
+      const sx = new Float32Array(TW);
+      const sy = new Float32Array(TH);
+      for (let i = 0; i < TW; i++) sx[i] = (-PAD + (span * i) / (TW - 1)) * 2 - 1;
+      for (let j = 0; j < TH; j++) sy[j] = (-PAD + (span * j) / (TH - 1)) * 2 - 1;
+      let k = 0;
+      for (let j = 0; j < TH; j++) {
+        const py = sy[j] * P.width;
+        for (let i = 0; i < TW; i++, k++) h[k] = d2height(sx[i] * P.width * aspect, py, P);
+      }
+      const dpx = (2 * span * P.width * aspect) / (TW - 1);
+      const dpy = (2 * span * P.width) / (TH - 1);
+      for (let j = 0; j < TH; j++) {
+        const j0 = j > 0 ? j - 1 : 0;
+        const j1 = j < TH - 1 ? j + 1 : TH - 1;
+        const idy = 1 / (((j1 - j0) || 1) * dpy);
+        for (let i = 0; i < TW; i++) {
+          const i0 = i > 0 ? i - 1 : 0;
+          const i1 = i < TW - 1 ? i + 1 : TW - 1;
+          const idx = j * TW + i;
+          gx[idx] = (h[j * TW + i1] - h[j * TW + i0]) / (((i1 - i0) || 1) * dpx);
+          gy[idx] = (h[j1 * TW + i] - h[j0 * TW + i]) * idy;
+        }
+      }
+      return { h, gx, gy, key: d2fieldKey(P, aspect) };
+    }
+
+    // Pure Canvas 2D drape. Same interface as createDrape() so the controller
+    // does not care which renderer produced the frame.
+    function createDrape2D(canvas) {
+      let ctx = null;
+      try { ctx = canvas.getContext('2d', { alpha: false }); } catch { /* no 2d */ }
+      if (!ctx) return null;
+
+      const state = {
+        W: 0, H: 0, aspect: 1, params: normalize(null), time: 0, ripT: 0, flowT: 0,
+        wanderAmt: 0, field: null, fieldDirty: true, bakeAt: 0, palKey: '',
+        cols: 0, rows: 0,
+      };
+      const mouse = { x: 0, y: 0, tx: 0, ty: 0, strength: 0 };
+      const ripples = [];
+      const critter = makeCritter(ripples);
+      const creature = critter.creature;
+      const perf = {
+        autoQ: 1, fps: 60, slow: 0, warm: performance.now(), lastQ: 0,
+        ms: 0, n: 0, samples: new Float32Array(600),
+      };
+
+      // per-frame scratch, allocated once (no allocation inside the loop)
+      const MAXP = D2.MAX_POINTS;
+      const PX = new Float32Array(MAXP);
+      const PY = new Float32Array(MAXP);
+      const PS = new Float32Array(MAXP);
+      const PB = new Uint8Array(MAXP);
+      const SRT = new Float32Array(MAXP * 3);
+      const CNT = new Uint32Array(D2_BUCKETS);
+      const OFF = new Uint32Array(D2_BUCKETS);
+      const PAL = new Array(D2_BUCKETS);
+      const MAXCOL = 2048;
+      const COLX = new Float32Array(MAXCOL);
+      const EDGEX = new Float32Array(MAXCOL);
+      const CI = new Uint16Array(MAXCOL);
+      const CFX = new Float32Array(MAXCOL);
+      const ROWY = new Float32Array(MAXCOL);
+      const EDGEY = new Float32Array(MAXCOL);
+      const RJ = new Uint16Array(MAXCOL);
+      const RFY = new Float32Array(MAXCOL);
+      const ROWGRAD = new Float32Array(MAXCOL);
+      const RIPC = 12;
+      const RIPX = new Float32Array(RIPC);
+      const RIPY = new Float32Array(RIPC);
+      const RIPF = new Float32Array(RIPC);
+      const RIPA = new Float32Array(RIPC);
+
+      function palette(baseHex, hiHex) {
+        const base = hex2rgb(baseHex), hi = hex2rgb(hiHex);
+        for (let cb = 0; cb < D2.BANDS; cb++) {
+          const m = (cb + 0.5) / D2.BANDS;
+          const r0 = base[0] + (hi[0] - base[0]) * m;
+          const g0 = base[1] + (hi[1] - base[1]) * m;
+          const b0 = base[2] + (hi[2] - base[2]) * m;
+          for (let lb = 0; lb < D2.LEVELS; lb++) {
+            // same premultiplied output as the shader: col*b, alpha≈b*1.6
+            const raw = ((lb + 0.5) / D2.LEVELS) * 1.6;
+            const lv = raw * Math.min(1, raw * 1.6);
+            const r = Math.min(255, Math.round(r0 * lv * 255));
+            const g = Math.min(255, Math.round(g0 * lv * 255));
+            const bl = Math.min(255, Math.round(b0 * lv * 255));
+            PAL[cb * D2.LEVELS + lb] = 'rgb(' + r + ',' + g + ',' + bl + ')';
+          }
+        }
       }
 
-      return { render, resize, setParams, pointerMove, pointerLeave, rippleAt, spawnCreature, dispose, getFps: () => perf.fps, getPerf: () => perf };
+      function resize() {
+        // 1x by design: the brief forbids multiplying the fill cost by DPR
+        const W = Math.max(1, Math.floor(window.innerWidth));
+        const H = Math.max(1, Math.floor(window.innerHeight));
+        if (W === state.W && H === state.H) return;
+        state.W = W; state.H = H;
+        state.aspect = W / H;
+        canvas.width = W;
+        canvas.height = H;
+        state.fieldDirty = true;
+      }
+
+      function ensureField() {
+        const p = state.params;
+        const P = {
+          width: p.width, freq: p.frequency, threads: p.threads,
+          pit: p.foldB, dent: p.dent, rough: p.rough, seed: p.seed,
+        };
+        const key = d2fieldKey(P, state.aspect);
+        if (state.field && state.field.key === key) return;
+        // a slider drag may change the look every frame: rebuild at most every
+        // ~120ms so a drag cannot blow the per-frame budget
+        const now = performance.now();
+        if (state.field && now - state.bakeAt < 120) { state.fieldDirty = true; return; }
+        state.field = d2bakeField(P, state.aspect);
+        state.bakeMs = performance.now() - now;
+        state.fieldDirty = false;
+        state.bakeAt = now;
+      }
+
+      // Same camera the shader uses; flat-sheet inverse for pointer mapping.
+      function projectPoint(x, y) {
+        const p = state.params;
+        const ry = p.yaw * Math.PI / 180, rx = p.pitch * Math.PI / 180, rz = p.roll * Math.PI / 180;
+        const cy = Math.cos(ry), sy = Math.sin(ry);
+        const cx = Math.cos(rx), sx = Math.sin(rx);
+        const cz = Math.cos(rz), sz = Math.sin(rz);
+        const vx = cz * x - sz * y;
+        const vy = sx * 0 + cx * (sz * x + cz * y);
+        const vz = sx * (sz * x + cz * y);
+        const rx3 = cy * vx + sy * vz;
+        const rz3 = -sy * vx + cy * vz;
+        const f = 4.2 * p.zoom;
+        const zz = 6 - rz3;
+        if (zz < 0.35) return [0, 0];
+        return [(rx3 * f / zz) / state.aspect, vy * f / zz];
+      }
+
+      function screenToSurface(nx, ny) {
+        let x = 0, y = 0;
+        for (let i = 0; i < 6; i++) {
+          const p0 = projectPoint(x, y);
+          const ex = nx - p0[0], ey = ny - p0[1];
+          if (Math.abs(ex) < 1e-4 && Math.abs(ey) < 1e-4) break;
+          const eps = 0.01;
+          const px = projectPoint(x + eps, y);
+          const py = projectPoint(x, y + eps);
+          const j00 = (px[0] - p0[0]) / eps, j10 = (px[1] - p0[1]) / eps;
+          const j01 = (py[0] - p0[0]) / eps, j11 = (py[1] - p0[1]) / eps;
+          const det = j00 * j11 - j01 * j10;
+          if (Math.abs(det) < 1e-9) break;
+          x += (ex * j11 - ey * j01) / det;
+          y += (-ex * j10 + ey * j00) / det;
+        }
+        const p = state.params;
+        const lim = p.width * state.aspect * 3;
+        return [Math.max(-lim, Math.min(lim, x)), Math.max(-lim, Math.min(lim, y))];
+      }
+
+      function pointerMove(nx, ny) {
+        const [x, y] = screenToSurface(nx, ny);
+        mouse.tx = x; mouse.ty = y; mouse.strength = 1;
+      }
+      function pointerLeave() { mouse.strength = 0; }
+      function rippleAt(nx, ny) {
+        const [x, y] = screenToSurface(nx, ny);
+        ripples.push({ x, y, t: state.ripT, amp: state.params.rippleStrength });
+        if (ripples.length > 10) ripples.shift();
+      }
+      function setParams(next) { state.params = next; }
+
+      function render(dt) {
+        if (!ctx) return false;
+        const t0 = performance.now();
+        try {
+          const p = state.params;
+          state.time += dt;
+          state.ripT += dt * (0.35 + 0.9 * p.speed);
+          state.flowT += dt * (0.35 + 0.9 * p.speed);
+          critter.update(dt, state.time, p.critter);
+          resize();
+          ensureField();
+          const W = state.W, H = state.H, aspect = state.aspect;
+
+          ctx.globalCompositeOperation = 'source-over';
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.fillStyle = p.bgColor;
+          ctx.fillRect(0, 0, W, H);
+
+          // ---- grid (same density law as the WebGL grid, capped harder)
+          const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * (perf.autoQ || 1);
+          let cols = Math.max(8, Math.round(120 * p.density * aspect));
+          let rows = Math.max(8, Math.round(120 * p.density));
+          const maxPts = Math.min(MAXP, Math.round(22000 * q * q));
+          if (cols * rows > maxPts) {
+            const kk = Math.sqrt(maxPts / (cols * rows));
+            cols = Math.max(8, Math.floor(cols * kk));
+            rows = Math.max(8, Math.floor(rows * kk));
+          }
+          if (cols > MAXCOL) cols = MAXCOL;
+          if (rows > MAXCOL) rows = MAXCOL;
+          state.cols = cols; state.rows = rows;
+
+          // ---- slow wander (same idea as the WebGL path; the field-shaping
+          // sliders are left out so the bake does not thrash)
+          state.wanderAmt = (state.wanderAmt || 0) +
+            ((p.wander > 0.5 ? 1 : 0) - (state.wanderAmt || 0)) * Math.min(1, dt * 1.1);
+          const wv = state.wanderAmt, wt = state.time;
+          const pitch = p.pitch + wv * 7 * Math.sin(wt * 0.021 + 1.1);
+          const yaw = p.yaw + wv * 9 * Math.sin(wt * 0.017 + 3.4);
+          const roll = p.roll + wv * 6 * Math.sin(wt * 0.013 + 5.2);
+          const zoom = p.zoom * (1 + wv * 0.07 * Math.sin(wt * 0.011 + 0.7));
+          const amp = p.amplitude * (1 + wv * 0.16 * Math.sin(wt * 0.019 + 2.2))
+            * (1 + 0.05 * Math.sin(state.flowT * 0.20));
+          const bright = p.brightness;
+          const depth = p.depth;
+
+          // ---- camera folded into one matrix (Ry * Rx * Rz, as the shader)
+          const rx = pitch * Math.PI / 180, ry = yaw * Math.PI / 180, rz = roll * Math.PI / 180;
+          const cy = Math.cos(ry), sy = Math.sin(ry);
+          const cx = Math.cos(rx), sx = Math.sin(rx);
+          const cz = Math.cos(rz), sz = Math.sin(rz);
+          const r00 = cy * cz + sy * sx * sz, r01 = -cy * sz + sy * sx * cz, r02 = sy * cx;
+          const r10 = cx * sz, r11 = cx * cz, r12 = -sx;
+          const r20 = -sy * cz + cy * sx * sz, r21 = sy * sz + cy * sx * cz, r22 = cy * cx;
+          const f = 4.2 * zoom;
+          const halfW = W * 0.5, halfH = H * 0.5;
+
+          // ---- colour palette (only rebuilt when the colours change)
+          if (state.palKey !== p.baseColor + p.hiColor) {
+            palette(p.baseColor, p.hiColor);
+            state.palKey = p.baseColor + p.hiColor;
+          }
+
+          // ---- active ripples, resolved once per frame
+          while (ripples.length && state.ripT - ripples[0].t > 3) ripples.shift();
+          let nRip = 0;
+          for (let i = 0; i < ripples.length && nRip < RIPC; i++) {
+            const r = ripples[i];
+            const age = state.ripT - r.t;
+            if (age < 0 || age > 2.6) continue;
+            RIPX[nRip] = r.x; RIPY[nRip] = r.y;
+            RIPF[nRip] = age * 2.35;
+            RIPA[nRip] = Math.exp(-age * 1.45) * r.amp * 1.15;
+            nRip++;
+          }
+          const mouseStr = mouse.strength * p.mouseStrength;
+          mouse.x += (mouse.tx - mouse.x) * 0.35;
+          mouse.y += (mouse.ty - mouse.y) * 0.35;
+
+          // ---- field sampling window (drift stays inside the baked padding)
+          const field = state.field;
+          const hT = field.h, gxT = field.gx, gyT = field.gy;
+          const TW = D2.TEX_W, TH = D2.TEX_H;
+          const span = 1 + 2 * D2.PAD;
+          const uScale = (TW - 1) / span, vScale = (TH - 1) / span;
+          const offx = D2.DRIFT_X * Math.sin(state.flowT * 0.045 + 1.3)
+            + 0.045 * Math.sin(state.flowT * 0.017 + 4.1);
+          const offy = D2.DRIFT_Y * Math.cos(state.flowT * 0.033 + 0.7)
+            + 0.038 * Math.cos(state.flowT * 0.021 + 2.3);
+          const seed = p.seed, colorShift = p.colorShift;
+          const gradT = (state.time * p.speed + seed * 7) * 0.25;
+
+          // columns: world x, texture taps, edge fade
+          const invCols = 1 / (cols - 1);
+          for (let i = 0; i < cols; i++) {
+            const g = i * invCols;
+            COLX[i] = (g - 0.5) * 2 * p.width * aspect;
+            let t = (g + offx + D2.PAD) * uScale;
+            if (t < 0) t = 0; else if (t > TW - 1) t = TW - 1;
+            const i0 = t | 0;
+            CI[i] = i0 < TW - 1 ? i0 : TW - 2;
+            CFX[i] = t - CI[i];
+            EDGEX[i] = d2smooth(0, 0.06, Math.min(g, 1 - g));
+          }
+          const invRows = 1 / (rows - 1);
+          for (let j = 0; j < rows; j++) {
+            const g = j * invRows;
+            ROWY[j] = (g - 0.5) * 2 * p.width;
+            let t = (g + offy + D2.PAD) * vScale;
+            if (t < 0) t = 0; else if (t > TH - 1) t = TH - 1;
+            const j0 = t | 0;
+            RJ[j] = j0 < TH - 1 ? j0 : TH - 2;
+            RFY[j] = t - RJ[j];
+            EDGEY[j] = d2smooth(0, 0.06, Math.min(g, 1 - g));
+            // the colour gradient is a function of y only: one sin per row
+            ROWGRAD[j] = 0.5 + 0.5 * Math.sin(ROWY[j] * 0.9 + seed * 2 + gradT);
+          }
+
+          // ---- dots
+          let nd = 0;
+          const lx = D2_LIGHT[0], ly = D2_LIGHT[1], lz = D2_LIGHT[2];
+          const cScale = 0.75 + colorShift * 0.5;
+          const sizeBase = (p.pointSize * 6.6 * (H / 1080)) / (4.2 / 6);
+          const depthAmp = depth * amp;
+
+          for (let j = 0; j < rows; j++) {
+            const wy = ROWY[j];
+            const fy = RFY[j];
+            const j0 = RJ[j];
+            const rowT = j0 * TW, rowB = rowT + TW;
+            const edgeY = EDGEY[j];
+            const grad = ROWGRAD[j];
+            for (let i = 0; i < cols; i++) {
+              const wx = COLX[i];
+              const fx = CFX[i];
+              const ci = CI[i];
+              const c0 = rowT + ci;
+              const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy);
+              const w01 = (1 - fx) * fy, w11 = fx * fy;
+              let h = hT[c0] * w00 + hT[c0 + 1] * w10 + hT[rowB + ci] * w01 + hT[rowB + ci + 1] * w11;
+
+              // interaction field: pointer bump + click rings (also used for
+              // the brightness, exactly like the shader's rippleField)
+              let rip = 0;
+              if (mouseStr > 0.002) {
+                const dx = wx - mouse.x, dy = wy - mouse.y;
+                const r2 = dx * dx + dy * dy;
+                if (r2 < 2.0) {
+                  const u = r2 * 1.8;
+                  rip += mouseStr * 0.55 * D2_LUT.hump[u > 1 ? 128 : (u * 128) | 0];
+                }
+              }
+              for (let r = 0; r < nRip; r++) {
+                const dx = wx - RIPX[r], dy = wy - RIPY[r];
+                const d = Math.sqrt(dx * dx + dy * dy) - RIPF[r];
+                if (d < -0.85 || d > 0.85) continue;
+                const u = (d / 5.6 + 1) * 0.5;
+                rip += D2_LUT.crest[(u * 128) | 0] * RIPA[r];
+              }
+
+              // 小小: a hump pressing up through the cloth
+              let ch = 0;
+              if (creature.amp > 0.0005) {
+                const dx = wx - creature.x, dy = wy - creature.y;
+                if (dx * dx + dy * dy < 0.6) {
+                  const ca = Math.cos(creature.ang), sa = Math.sin(creature.ang);
+                  let qx = dx * ca + dy * sa;
+                  let qy = -dx * sa + dy * ca;
+                  qy += 0.006 * Math.sin(qx * 3.0 - state.ripT * 0.7);
+                  const body = qx * qx * 3.6 + qy * qy * 5.2;
+                  const tail = (qx + 0.30) * (qx + 0.30) * 13.0 + qy * qy * 16.0;
+                  if (body < 9) ch += Math.exp(-body) * creature.amp;
+                  if (tail < 9) ch += 0.40 * Math.exp(-tail) * creature.amp;
+                }
+              }
+
+              const z = (h + rip + ch) * depthAmp;
+              const rpx = r00 * wx + r01 * wy + r02 * z;
+              const rpy = r10 * wx + r11 * wy + r12 * z;
+              const rpz = r20 * wx + r21 * wy + r22 * z;
+              const zz = 6 - rpz;
+              if (zz < 0.35) continue;
+              const fz = f / zz;
+              const scrX = (rpx * fz / aspect) * halfW + halfW;
+              const scrY = halfH - (rpy * fz) * halfH;
+              if (scrX < -6 || scrX > W + 6 || scrY < -6 || scrY > H + 6) continue;
+
+              // normal from the baked slopes, then the shader's lighting
+              const ax = -(gxT[c0] * w00 + gxT[c0 + 1] * w10 + gxT[rowB + ci] * w01 + gxT[rowB + ci + 1] * w11) * depthAmp;
+              const ay = -(gyT[c0] * w00 + gyT[c0 + 1] * w10 + gyT[rowB + ci] * w01 + gyT[rowB + ci + 1] * w11) * depthAmp;
+              const inv = 1 / Math.sqrt(ax * ax + ay * ay + 1);
+              const nx = ax * inv, ny = ay * inv, nz = inv;
+              let diff = lx * nx + ly * ny + lz * nz;
+              if (diff < 0) diff = 0;
+              const d12 = D2_LUT.diff[(diff * 128) | 0];
+              const t1 = 1 - nz;
+              const fres = t1 * t1 * t1;
+              let facing = (r20 * nx + r21 * ny + r22 * nz) * 0.9 + 0.42;
+              if (facing < 0) facing = 0; else if (facing > 1) facing = 1;
+              let lit = (facing - 0.30) * 3.125;
+              if (lit < 0) lit = 0; else if (lit > 1) lit = 1;
+              lit = lit * lit * (3 - 2 * lit);
+              let b = 0.05 + (0.16 + 0.62 * d12 + 0.45 * fres) * (0.28 + 0.72 * lit);
+              if (rip > 0) b += (rip > 1.5 ? 1.5 : rip) * 1.9;
+              b *= bright * edgeY * EDGEX[i];
+
+              // colour: only dim folds take the base tint, ridges go silver
+              const mixT = d2smooth(0.10, 0.55, b * cScale + colorShift * grad * 0.25);
+              let cb = (mixT * D2.BANDS) | 0;
+              if (cb >= D2.BANDS) cb = D2.BANDS - 1;
+              let lev = (b <= 0 ? 0 : b >= 1.6 ? 1.6 : b) * (D2.LEVELS / 1.6);
+              let lb = lev | 0;
+              if (lb >= D2.LEVELS) lb = D2.LEVELS - 1;
+
+              let size = sizeBase * (0.42 + 1.15 * (b > 1.5 ? 1.5 : b)) * fz;
+              if (size < 0.65) size = 0.65; else if (size > 9) size = 9;
+
+              PX[nd] = scrX; PY[nd] = scrY; PS[nd] = size;
+              PB[nd] = cb * D2.LEVELS + lb;
+              nd++;
+              if (nd >= MAXP) { j = rows; break; }
+            }
+          }
+
+
+          // ---- counting sort into brightness buckets, then one fillStyle
+          // per bucket (the dots themselves are plain fillRect)
+          CNT.fill(0);
+          for (let k = 0; k < nd; k++) CNT[PB[k]]++;
+          let acc = 0;
+          for (let k = 0; k < D2_BUCKETS; k++) { OFF[k] = acc; acc += CNT[k]; }
+          for (let k = 0; k < nd; k++) {
+            const bk = PB[k], at = OFF[bk] * 3;
+            SRT[at] = PX[k]; SRT[at + 1] = PY[k]; SRT[at + 2] = PS[k];
+            OFF[bk]++;
+          }
+          // One additive rect per dot, one fillStyle per brightness bucket.
+          // A blurred halo pass was measured at +20ms on a CPU rasterizer (the
+          // extra translucent rects defeat canvas batching), so the soft glow
+          // is traded away on purpose; the lattice still reads the same.
+          ctx.globalCompositeOperation = 'lighter';
+          let at = 0;
+          for (let bk = 0; bk < D2_BUCKETS; bk++) {
+            const c = CNT[bk];
+            if (!c) { continue; }
+            ctx.fillStyle = PAL[bk];
+            for (let k = 0; k < c; k++, at++) {
+              const o = at * 3;
+              const s = SRT[o + 2], half = s * 0.5;
+              ctx.fillRect(SRT[o] - half, SRT[o + 1] - half, s, s);
+            }
+          }
+          ctx.globalCompositeOperation = 'source-over';
+
+          perf.ms = performance.now() - t0;
+          const sn = perf.n % perf.samples.length;
+          perf.samples[sn] = perf.ms;
+          perf.n++;
+          return true;
+        } catch (err) {
+          console.warn('[dshxiaxue] 2d render error', err);
+          return false;
+        }
+      }
+
+      function dispose() { ctx = null; }
+
+      function perf95() {
+        const n = Math.min(perf.n, perf.samples.length);
+        if (!n) return 0;
+        const arr = Array.prototype.slice.call(perf.samples, 0, n).sort((a, b) => a - b);
+        return arr[Math.min(n - 1, Math.floor(n * 0.95))];
+      }
+
+      return {
+        mode: '2d',
+        render, resize, setParams,
+        pointerMove, pointerLeave, rippleAt,
+        spawnCreature: critter.spawn,
+        dispose,
+        getFps: () => perf.fps,
+        getPerf: () => perf,
+        getStats: () => ({
+          mode: '2d', points: state.cols * state.rows, cols: state.cols, rows: state.rows,
+          ms: perf.ms, p95: perf95(), frames: perf.n, autoQ: perf.autoQ,
+          canvas: [state.W, state.H], bakeMs: state.bakeMs || 0,
+          creature: { on: creature.on, amp: creature.amp, x: creature.x, y: creature.y },
+        }),
+      };
     }
 
     // ----------------------------------------------------------------- styles
@@ -703,7 +1346,9 @@ body[data-ds-dark-theme] [role="menu"], body[data-ds-dark-theme] [role="listbox"
 #${NS}-canvas {
   position: fixed; inset: 0; width: 100%; height: 100%;
   display: block; z-index: 0; pointer-events: none;
+  opacity: 0; transition: opacity .24s ease;
 }
+#${NS}-canvas.ready { opacity: 1; }
 body:not([data-ds-dark-theme]) #${NS}-canvas { display: none; }
 #${NS}-btn {
   position: fixed !important; right: 0 !important; left: auto !important;
@@ -754,8 +1399,12 @@ body:not([data-ds-dark-theme]) #${NS}-canvas { display: none; }
 #${NS}-panel .sdp-fine button:active { transform: scale(.93); }
 #${NS}-panel input[type=range] { -webkit-appearance: none; appearance: none; height: 3px; border-radius: 2px; background: #2a2a38; outline: none; width: 100%; }
 #${NS}-panel input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 11px; height: 11px; border-radius: 50%; background: #7c5cff; box-shadow: 0 0 0 3px rgba(124,92,255,.20); cursor: pointer; }
-#${NS}-panel .sdp-switch { display: flex; align-items: center; gap: 6px; margin: 2px 0 8px; color: #a5a5ba; font-size: 10.5px; cursor: pointer; }
+#${NS}-panel .sdp-switch { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; color: #a5a5ba; font-size: 10.5px; cursor: pointer; }
 #${NS}-panel .sdp-switch input { width: 14px; height: 14px; accent-color: #7c5cff; cursor: pointer; }
+#${NS}-panel .sdp-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 0 8px; font-size: 10px; color: #8c8ca6; }
+#${NS}-panel .sdp-status.err { color: #f2a6a6; }
+#${NS}-panel .sdp-retry { padding: 2px 8px; border-radius: 6px; border: 1px solid rgba(160,140,255,.35); background: rgba(124,92,255,.14); color: #dcd4ff; font-size: 10px; cursor: pointer; }
+#${NS}-panel .sdp-retry:hover { background: rgba(124,92,255,.28); border-color: rgba(160,140,255,.6); }
 #${NS}-panel .sdp-colors { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; margin: 6px 0 2px; }
 #${NS}-panel .sdp-colors label { display: block; font-size: 9px; color: #7d7d95; margin-bottom: 3px; }
 #${NS}-panel input[type=color] { width: 100%; height: 18px; border: none; background: none; padding: 0; cursor: pointer; }
@@ -808,14 +1457,45 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
       let last = 0;
       let panelOpen = false;
       let splashActive = false;
-      let mountFail = 0;
       let splashWarm = false;
+      let surfaceReady = false;
+      let surfaceError = '';
+      let renderMode = '';
+      let forced2D = false;
+      let fallbacks = 0;
+      let lastFrameAt = 0;
+      let watchdogTimer = 0;
       const cleanup = [];
+      const surfaceCleanup = [];
 
       const on = (target, event, fn, opts) => {
         target.addEventListener(event, fn, opts);
         cleanup.push(() => target.removeEventListener(event, fn, opts));
       };
+
+      const onSurface = (target, event, fn, opts) => {
+        target.addEventListener(event, fn, opts);
+        surfaceCleanup.push(() => target.removeEventListener(event, fn, opts));
+      };
+
+      function updateStatusUi() {
+        const el = document.getElementById(NS + '-status');
+        if (!el) return;
+        const row = el.parentElement;
+        if (!enabled) {
+          el.textContent = '状态：已停用';
+          if (row) row.classList.remove('err');
+        } else if (surfaceReady) {
+          el.textContent = '状态：运行中 (' + (renderMode === '2d' ? 'Canvas 2D' : 'WebGL') + ')';
+          if (row) row.classList.remove('err');
+        } else if (surfaceError) {
+          el.textContent = '状态：已安全回滚 (' + surfaceError + ')';
+          if (row) row.classList.add('err');
+        } else {
+          el.textContent = '状态：初始化中…';
+          if (row) row.classList.remove('err');
+        }
+      }
 
       // Settings always survive plugin updates: stored values are merged over
       // the defaults, so existing sliders keep the user's numbers and only
@@ -856,77 +1536,163 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         } catch { /* keep live value */ }
       }
 
+      // Which renderer to try. A canvas can only ever bind one context type,
+      // so WebGL is probed on a throwaway canvas: the real canvas is created
+      // only after the mode is known, and a failed probe never bricks it.
+      function chooseMode() {
+        if (params.renderer === '2d') return '2d';
+        if (params.renderer === 'webgl') return 'webgl';
+        if (forced2D) return '2d';
+        try {
+          const probe = document.createElement('canvas');
+          probe.width = 2; probe.height = 2;
+          const gl = probe.getContext('webgl') || probe.getContext('experimental-webgl');
+          return gl ? 'webgl' : '2d';
+        } catch { return '2d'; }
+      }
+
+      function newCanvas() {
+        const cv = document.createElement('canvas');
+        cv.id = NS + '-canvas';
+        cv.setAttribute('aria-hidden', 'true');
+        return cv;
+      }
+
+      function rollbackSurface(reason) {
+        const wasMode = renderMode;
+        unmountSurface();
+        surfaceReady = false;
+        // A dead WebGL context must not cost the visual: on 'auto' the 2D
+        // renderer gets one shot before we give up and stay invisible.
+        if (wasMode === 'webgl' && !forced2D && fallbacks < 1 && params.renderer !== 'webgl') {
+          forced2D = true;
+          fallbacks++;
+          renderMode = '';
+          console.warn('[dshxiaxue] webgl fail (' + reason + ') -> canvas 2d fallback');
+          if (mountSurface()) return;
+        }
+        renderMode = '';
+        surfaceError = reason || 'render-failed';
+        console.warn('[dshxiaxue] surface fail (' + surfaceError + ', fps=0)');
+        updateStatusUi();
+      }
+
       function mountSurface() {
         if (document.getElementById(NS + '-canvas')) return true;
-        canvas = document.createElement('canvas');
-        canvas.id = NS + '-canvas';
-        canvas.setAttribute('aria-hidden', 'true');
-        drape = createDrape(canvas);
+        surfaceReady = false;
+        surfaceError = '';
+        updateStatusUi();
+
+        const mode = chooseMode();
+        canvas = newCanvas();
+        drape = mode === '2d' ? createDrape2D(canvas) : createDrape(canvas);
+        if (!drape && mode === 'webgl') {
+          // WebGL was advertised but the renderer died: the element is spent,
+          // build a fresh one for the 2D path instead of giving up.
+          canvas.remove();
+          canvas = newCanvas();
+          drape = createDrape2D(canvas);
+          if (drape) {
+            forced2D = true;
+            fallbacks++;
+            console.warn('[dshxiaxue] webgl init fail -> canvas 2d fallback');
+          }
+        }
         const perf = drape && drape.getPerf ? drape.getPerf() : { autoQ: 1, fps: 60, slow: 0, warm: 0 };
         if (!drape) {
-          canvas.remove(); canvas = null;
-          mountFail += 1;
-          if (mountFail <= 3 && enabled) {
-            window.setTimeout(() => { if (enabled && !drape) mountSurface(); }, 900 * mountFail);
-          }
+          canvas.remove();
+          canvas = null;
+          renderMode = '';
+          rollbackSurface('init-failed');
           return false;
         }
-        mountFail = 0;
+        renderMode = drape.mode || 'webgl';
+        // record a real degradation: 'auto' promised WebGL where it could be had
+        if (renderMode === '2d' && params.renderer === 'auto') forced2D = true;
         drape.setParams(params);
         drape.resize();
-        window.__sdrapeSpawnCreature = () => { try { drape.spawnCreature(); } catch { /* disposed */ } };
+        window.__sdrapeSpawnCreature = () => { try { drape?.spawnCreature(); } catch { /* disposed */ } };
         window.__sdrapeSignOff = () => playSignOff();
         const root = document.getElementById('root');
         const host = document.body || document.documentElement;
         if (root && root.parentNode === host) host.insertBefore(canvas, root);
         else host.insertBefore(canvas, host.firstChild);
 
-        on(window, 'pointermove', (e) => {
+        onSurface(window, 'pointermove', (e) => {
           if (!drape) return;
           drape.pointerMove((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1));
         }, { passive: true, capture: true });
-        on(window, 'pointerleave', () => { if (drape) drape.pointerLeave(); }, { passive: true, capture: true });
-        on(window, 'pointerdown', (e) => {
+        onSurface(window, 'pointerleave', () => { if (drape) drape.pointerLeave(); }, { passive: true, capture: true });
+        onSurface(window, 'pointerdown', (e) => {
           if (!drape) return;
           const t = e.target;
           if (t instanceof Element && t.closest(`#${NS}-panel, #${NS}-btn`)) return;
           drape.rippleAt((e.clientX / window.innerWidth) * 2 - 1, -((e.clientY / window.innerHeight) * 2 - 1));
         }, { passive: true, capture: true });
-        on(window, 'resize', () => { if (drape) drape.resize(); }, { passive: true });
-        canvas.addEventListener('webglcontextlost', (e) => {
+        onSurface(window, 'resize', () => { if (drape) drape.resize(); }, { passive: true });
+        onSurface(document, 'visibilitychange', () => {
+          if (!document.hidden) lastFrameAt = performance.now();
+        }, { passive: true });
+        onSurface(canvas, 'webglcontextlost', (e) => {
           e.preventDefault();
-          unmountSurface();
-          window.setTimeout(() => { if (enabled && !drape) mountSurface(); }, 700);
+          rollbackSurface('context-lost');
         }, false);
+
+        lastFrameAt = performance.now();
+        watchdogTimer = window.setInterval(() => {
+          if (!drape) return;
+          if (document.hidden || splashActive) {
+            lastFrameAt = performance.now();
+            return;
+          }
+          if (performance.now() - lastFrameAt > 3000) {
+            rollbackSurface('no-frame-3s');
+          }
+        }, 500);
 
         const tick = (now) => {
           raf = requestAnimationFrame(tick);
           if (!drape) return;
-          // self-heal: if the curtain is gone but the pause flag is still set,
-          // the background would stay black forever
           if (splashActive && !document.getElementById(NS + '-splash')) splashActive = false;
-          if (document.hidden) { last = now; return; }
+          if (document.hidden) {
+            last = now;
+            lastFrameAt = now;
+            return;
+          }
           const p = params;
           const target = 1000 / Math.max(24, p.fpsCap || 30);
           const dtMs = now - last;
-          // frame cap: only advance `last` when a frame is actually drawn,
-          // otherwise the interval never accumulates and nothing renders.
           if (dtMs < target - 1.5) return;
           last = now;
-          // the intro owns the main thread and the GPU: render one warm-up
-          // frame so shaders compile, then hold the drape until it ends
           if (splashActive) {
-            if (!splashWarm) { drape.render(0.016); splashWarm = true; }
+            lastFrameAt = now;
+            if (!splashWarm) {
+              const ok = drape.render(0.016, !surfaceReady);
+              splashWarm = true;
+              if (!ok) {
+                rollbackSurface('render-error');
+                return;
+              }
+            }
             return;
           }
-          drape.render(Math.min(dtMs / 1000, 0.1));
-          // adaptive quality: ignore the first seconds after mount (boot is
-          // slow), then trim resolution only when frames really miss the cap.
+          const ok = drape.render(Math.min(dtMs / 1000, 0.1), !surfaceReady);
+          if (!ok) {
+            rollbackSurface('render-error');
+            return;
+          }
+          lastFrameAt = now;
+          if (!surfaceReady) {
+            surfaceReady = true;
+            surfaceError = '';
+            mountShellCss();
+            canvas?.classList.add('ready');
+            console.info('[dshxiaxue] ' + renderMode + ' ok (fps=' + Math.round(perf.fps || 60) + ')');
+            updateStatusUi();
+          }
           if (now - perf.warm > 2500) {
             if (dtMs > target * 1.7) perf.slow = Math.min(120, perf.slow + 2);
             else perf.slow = Math.max(0, perf.slow - 1);
-            // changing the drawing buffer costs a hitch, so move in big steps
-            // and never twice in a short window
             const lastQ = perf.lastQ || 0;
             if (perf.slow > 40 && perf.autoQ > 0.6 && now - lastQ > 4000) {
               perf.autoQ = Math.max(0.6, perf.autoQ * 0.85);
@@ -947,15 +1713,32 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
       function unmountSurface() {
         cancelAnimationFrame(raf);
         raf = 0;
+        if (watchdogTimer) {
+          window.clearInterval(watchdogTimer);
+          watchdogTimer = 0;
+        }
+        while (surfaceCleanup.length) {
+          try { surfaceCleanup.pop()(); } catch { /* ignore */ }
+        }
         drape?.dispose();
         drape = null;
         canvas?.remove();
         canvas = null;
+        surfaceReady = false;
+        unmountShellCss();
       }
 
       function applyEnabled() {
-        if (enabled) mountSurface();
-        else unmountSurface();
+        if (enabled) {
+          forced2D = false;
+          fallbacks = 0;
+          mountSurface();
+        } else {
+          surfaceError = '';
+          renderMode = '';
+          unmountSurface();
+          updateStatusUi();
+        }
       }
 
       function mountUi() {
@@ -997,6 +1780,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           `<span class="sdp-fps" id="${NS}-fps">-- fps</span>` +
           `<button class="sdp-close" type="button" aria-label="关闭">×</button></div>` +
           `<label class="sdp-switch"><input type="checkbox" id="${NS}-enabled"> 启用帷幕</label>` +
+          `<div class="sdp-status"><span id="${NS}-status">状态：初始化中…</span><button type="button" class="sdp-retry" id="${NS}-retry">重试挂载</button></div>` +
           `<div class="sdp-sec">${SECTIONS.dots}</div>` +
           `<div class="sdp-colors">` +
           `<div><label for="${NS}-baseColor">主体颜色</label><input type="color" id="${NS}-baseColor" data-color="baseColor"></div>` +
@@ -1035,6 +1819,19 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
             applyEnabled();
           });
         }
+        const retryBtn = panel.querySelector(`#${NS}-retry`);
+        if (retryBtn) {
+          on(retryBtn, 'click', () => {
+            enabled = true;
+            if (enabledBox) enabledBox.checked = true;
+            save();
+            unmountSurface();
+            forced2D = false;
+            fallbacks = 0;
+            mountSurface();
+          });
+        }
+        updateStatusUi();
 
         const setValue = (key, value) => {
           const meta = metaOf(key);
@@ -1081,7 +1878,8 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
 
         const fpsTimer = window.setInterval(() => {
           const el = document.getElementById(NS + '-fps');
-          if (el) el.textContent = Math.round(drape && drape.getFps ? drape.getFps() : 0) + ' fps';
+          if (!el) return;
+          el.textContent = drape && surfaceReady ? (Math.round(drape.getFps ? drape.getFps() : 0) + ' fps') : '-- fps';
         }, 800);
         cleanup.push(() => window.clearInterval(fpsTimer));
 
@@ -1408,10 +2206,15 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
       }
 
       function mountShellCss() {
+        if (document.getElementById(NS + '-shell-style')) return;
         const style = document.createElement('style');
         style.id = NS + '-shell-style';
         style.textContent = shellCss();
         (document.head || document.documentElement).appendChild(style);
+      }
+
+      function unmountShellCss() {
+        document.getElementById(NS + '-shell-style')?.remove();
       }
 
       async function start() {
@@ -1420,7 +2223,6 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         if (!document.body) {
           await new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true }));
         }
-        mountShellCss();
         mountUi();
         applyEnabled();
         if (params.intro > 0.5) mountSplash();
@@ -1436,11 +2238,35 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         }
       }
 
-      return Object.freeze({ start, stop, getParams: () => ({ ...params }) });
+      return Object.freeze({
+        start, stop,
+        getParams: () => ({ ...params }),
+        // inspection hooks (tests, the standalone 2D demo page)
+        getRenderMode: () => renderMode,
+        isReady: () => surfaceReady,
+        getError: () => surfaceError,
+        getStats: () => {
+          const s = drape && drape.getStats ? drape.getStats() : { mode: renderMode || null };
+          return { ...s, renderMode, ready: surfaceReady, error: surfaceError, forced2D };
+        },
+        setRenderer: (mode) => {
+          if (mode !== 'auto' && mode !== 'webgl' && mode !== '2d') return false;
+          params.renderer = mode;
+          save();
+          unmountSurface();
+          forced2D = false;
+          fallbacks = 0;
+          mountSurface();
+          return true;
+        },
+      });
     }
 
     exports.name = 'dsh-spectral-drape';
     exports.inject = [];
+    // Both renderers are exported so app/index2d.html (and the test harness)
+    // can drive the Canvas 2D drape directly, without the DSH shell.
+    exports.__internals = { createDrape, createDrape2D, normalize, DEFAULTS };
     exports.apply = function apply(ctx) {
       // A page can re-apply the bundle without unloading the previous instance
       // (HMR, edits, reinstalls). Stop the old one first: stacked rAF loops

@@ -16,6 +16,22 @@
 
 ![点阵帷幕](assets/screenshots/02-drape-ripple.png)
 
+## 渲染器：WebGL 优先，Canvas 2D 兜底
+
+同一份视觉有两条渲染路径，默认 `renderer: 'auto'`：
+
+1. 启动时先在一个一次性画布上探测 WebGL（真画布因此不会被绑死在某一种上下文上）；
+2. 探测失败，或着色器/链接着色器失败、`webglcontextlost`、3 秒不出帧——任一条命中就自动切到**纯 Canvas 2D**，不黑屏、不留残样式；
+3. 两条路都失败：画布与 shell 样式全部移除、界面保持原样，面板状态显示「已安全回滚」。
+
+Canvas 2D 版做了什么：启动时把高度场烘焙一次（高度 + 坡度，256KB 级 Float32），每帧双线性取样 + 与 WebGL 完全相同的相机矩阵投影，按亮度/颜色分成 64 个桶，每桶一次 `fillStyle`、逐点 `fillRect`，`lighter` 加法混合；背景不透明铺底。渲染分辨率固定 1x、点数 ≤ 2.5 万、默认 30fps。
+
+实测（1600×900，`--disable-gpu --disable-software-rasterizer --disable-webgl`，连续 300 帧）：单帧 p95 **1.9ms**，21867 点。褶皱的演化靠采样窗口慢漂移实现（不是每帧重算噪声），光照做了简化——去掉了每点的光晕。
+
+想强制走某一路：`localStorage['dsh-spectral-drape:params']` 里带 `"renderer": "2d" | "webgl" | "auto"`；面板状态栏会显示当前实际用的是哪一路。
+
+不需要 DSH、不需要 WebGL 的独立 2D 演示页：`app/index2d.html`（在仓库 workbench 里，可 `python -m http.server` 或任意静态服务打开）。
+
 ## 安装
 
 ```bash
@@ -40,6 +56,7 @@ dsh plugin --profile web add <包地址或本地目录>
 - 只在深色主题下绘制；浅色主题下画布隐藏，界面保持原样。
 - 纯装饰：不改会话、工具与配置；关掉面板不影响应用功能。
 - 关闭「启用帷幕」会移除画布与所有监听。
+- Canvas 2D 兜底版只负责「一定有图」：没有每点光晕、没有 DPR 超采样，帧率与点数按上面的预算封顶；面板、随机漂移、`Ctrl+Alt+X` 叫小小、离场动画都保留。
 
 ## 截图
 
