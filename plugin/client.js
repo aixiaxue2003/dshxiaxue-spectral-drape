@@ -438,13 +438,31 @@ void main(){
     }
 
     // --------------------------------------------------------------- renderer
-    function createDrape(canvas) {
+    // A 2×2 canvas is enough to ask a driver whether it will give us WebGL at
+    // all, but the *real* canvas can also fail on size/memory. So every variant
+    // is tried on a throwaway canvas and only the winner is bound for real.
+    const GL_VARIANTS = [
+      ['high-performance', { antialias: false, alpha: true, premultipliedAlpha: false, depth: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false }],
+      ['default', { antialias: false, alpha: true, premultipliedAlpha: false, depth: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false }],
+      ['low-power', { antialias: false, alpha: true, premultipliedAlpha: false, depth: false, powerPreference: 'low-power', failIfMajorPerformanceCaveat: false }],
+      ['plain', { alpha: true, depth: false, failIfMajorPerformanceCaveat: false }],
+      ['bare', undefined],
+    ];
+
+    function probeGL(opts) {
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = 2; cv.height = 2;
+        const gl = opts ? cv.getContext('webgl', opts) : cv.getContext('webgl');
+        return !!(gl && !gl.isContextLost());
+      } catch { return false; }
+    }
+
+    function createDrape(canvas, glOpts) {
       let gl = null;
       try {
-        gl = canvas.getContext('webgl', {
-          antialias: false, alpha: true, premultipliedAlpha: false,
-          depth: false, powerPreference: 'high-performance',
-        });
+        gl = glOpts ? (canvas.getContext('webgl', glOpts) || canvas.getContext('experimental-webgl', glOpts))
+          : (canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
       } catch {
         return null;
       }
@@ -527,7 +545,9 @@ void main(){
         const p = state.params;
         const cssW = Math.max(1, window.innerWidth), cssH = Math.max(1, window.innerHeight);
         const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * perf.autoQ;
-        const budget = 1900000 * q * q;
+        // low-spec on purpose: a background dot field does not need 1080p of
+        // buffer, and a smaller canvas is what lets weak GPUs come up at all
+        const budget = 640000 * q * q;
         let scale = Math.min(window.devicePixelRatio || 1, p.dprCap, Math.sqrt(budget / (cssW * cssH)));
         scale = Math.max(0.4, scale);
         const W = Math.max(1, Math.floor(cssW * scale));
@@ -613,7 +633,7 @@ void main(){
         let colsN = Math.max(8, Math.round(120 * p.density * aspect));
         let rowsN = Math.max(8, Math.round(120 * p.density));
         // dot count follows the quality slider only; auto quality trims pixels
-        const maxPts = 38000 * q * q;
+        const maxPts = 24000 * q * q;
         if (colsN * rowsN > maxPts) {
           const k = Math.sqrt(maxPts / (colsN * rowsN));
           colsN = Math.max(8, Math.floor(colsN * k));
@@ -793,20 +813,43 @@ void main(){
       return (broad - 0.5) * 1.5 - (1 - d2smooth(0.12, 0.60, pits)) * (0.75 + 1.15 * rough);
     }
 
-    // Static part of the shader's height(): the time-varying folds are
-    // replaced by drifting the sample window (see render()).
+    // Baked part of the height field: only the cheap-but-expensive noise layers
+    // (pit/fold crinkles). The big folds are evaluated live in d2dynamic() so
+    // the cloth really folds in depth instead of sliding a baked picture around.
     function d2height(px, py, P) {
-      const seed = P.seed, freq = P.freq, rough = P.rough;
-      const warp = 0.55 * d2sin(py * freq * 0.30 + seed * 2.0);
-      const mainF = d2sin(px * freq * 0.95 + warp + seed * 2.0
-        + rough * 0.85 * d2sin(py * 0.63 + px * 0.41));
-      const cross = d2sin(py * freq * 0.55 + seed * 3.0);
-      const ribs = d2sin(px * P.threads * 6.0 + py * 0.35 + seed);
-      let h = 0.95 * mainF + 0.24 * cross + 0.022 * ribs;
-      h += 0.22 * d2sin((px * 0.3 + py * 0.7) * freq * 0.7 + seed * 1.3);
-      h += P.pit * d2fold2(px, py, P);
+      let h = P.pit * d2fold2(px, py, P);
       if (P.dent > 0.001) h += P.dent * d2pits(px, py, P);
       return h;
+    }
+
+    // Live folds: the shader's sine layers plus their analytic slopes, which is
+    // what gives the motion a real 3D fold instead of a texture drift.
+    const D2_DYN = { h: 0, hx: 0, hy: 0 };
+    const d2cos = (x) => D2_SIN[((((x * D2_SIN_INDEX) | 0) + 256) & 1023)];
+    function d2dynamic(px, py, P, t) {
+      const freq = P.freq, seed = P.seed, rough = P.rough, threads = P.threads;
+      const w0 = py * freq * 0.30 + t * 0.045 + seed * 2.0;
+      const warp = 0.55 * d2sin(w0);
+      const dwarp = 0.55 * d2cos(w0) * (freq * 0.30);
+      const in0 = py * 0.63 + px * 0.41 + t * 0.017;
+      const inner = rough * 0.85 * d2sin(in0);
+      const dinner = rough * 0.85 * d2cos(in0);
+      const a = px * freq * 0.95 + warp + seed * 2.0 + inner;
+      const sa = d2sin(a), ca = d2cos(a);
+      const b = py * freq * 0.55 - t * 0.050 + seed * 3.0;
+      const sb = d2sin(b), cb = d2cos(b);
+      const c = px * threads * 6.0 + py * 0.35 + t * 0.025 + seed;
+      const sc = d2sin(c), cc = d2cos(c);
+      const dv = (px * 0.3 + py * 0.7) * freq * 0.7 + t * 0.055 + seed * 1.3;
+      const sd = d2sin(dv), cd = d2cos(dv);
+      D2_DYN.h = 0.95 * sa + 0.24 * sb + 0.022 * sc + 0.22 * sd;
+      D2_DYN.hx = 0.95 * ca * (freq * 0.95 + dinner * 0.41)
+        + 0.022 * cc * (threads * 6.0)
+        + 0.22 * cd * (0.3 * freq * 0.7);
+      D2_DYN.hy = 0.95 * ca * (dwarp + dinner * 0.63)
+        + 0.24 * cb * (freq * 0.55)
+        + 0.022 * cc * 0.35
+        + 0.22 * cd * (0.7 * freq * 0.7);
     }
 
     function d2fieldKey(P, aspect) {
@@ -934,6 +977,7 @@ void main(){
           width: p.width, freq: p.frequency, threads: p.threads,
           pit: p.foldB, dent: p.dent, rough: p.rough, seed: p.seed,
         };
+        state.P = P;
         const key = d2fieldKey(P, state.aspect);
         if (state.field && state.field.key === key) return;
         // a slider drag may change the look every frame: rebuild at most every
@@ -1111,6 +1155,8 @@ void main(){
           const lx = D2_LIGHT[0], ly = D2_LIGHT[1], lz = D2_LIGHT[2];
           const cScale = 0.75 + colorShift * 0.5;
           const sizeBase = (p.pointSize * 7.4 * (H / 1080)) / (4.2 / 6);
+          const P = state.P;
+          const tDyn = state.time * p.speed + seed * 7.0;
           const depthAmp = depth * amp;
 
           for (let j = 0; j < rows; j++) {
@@ -1127,7 +1173,12 @@ void main(){
               const c0 = rowT + ci;
               const w00 = (1 - fx) * (1 - fy), w10 = fx * (1 - fy);
               const w01 = (1 - fx) * fy, w11 = fx * fy;
-              let h = hT[c0] * w00 + hT[c0 + 1] * w10 + hT[rowB + ci] * w01 + hT[rowB + ci + 1] * w11;
+              // baked crinkles (drift slowly) + live folds (really fold)
+              const hb = hT[c0] * w00 + hT[c0 + 1] * w10 + hT[rowB + ci] * w01 + hT[rowB + ci + 1] * w11;
+              const gxb = gxT[c0] * w00 + gxT[c0 + 1] * w10 + gxT[rowB + ci] * w01 + gxT[rowB + ci + 1] * w11;
+              const gyb = gyT[c0] * w00 + gyT[c0 + 1] * w10 + gyT[rowB + ci] * w01 + gyT[rowB + ci + 1] * w11;
+              d2dynamic(wx, wy, P, tDyn);
+              let h = hb + D2_DYN.h;
 
               // interaction field: click rings only. Hovering the cloth does
               // nothing on purpose — the pointer used to push a soft bump and
@@ -1169,8 +1220,8 @@ void main(){
               if (scrX < -6 || scrX > W + 6 || scrY < -6 || scrY > H + 6) continue;
 
               // normal from the baked slopes, then the shader's lighting
-              const ax = -(gxT[c0] * w00 + gxT[c0 + 1] * w10 + gxT[rowB + ci] * w01 + gxT[rowB + ci + 1] * w11) * depthAmp;
-              const ay = -(gyT[c0] * w00 + gyT[c0 + 1] * w10 + gyT[rowB + ci] * w01 + gyT[rowB + ci + 1] * w11) * depthAmp;
+              const ax = -(gxb + D2_DYN.hx) * depthAmp;
+              const ay = -(gyb + D2_DYN.hy) * depthAmp;
               const inv = 1 / Math.sqrt(ax * ax + ay * ay + 1);
               const nx = ax * inv, ny = ay * inv, nz = inv;
               let diff = lx * nx + ly * ny + lz * nz;
@@ -1185,7 +1236,10 @@ void main(){
               lit = lit * lit * (3 - 2 * lit);
               let b = 0.05 + (0.16 + 0.62 * d12 + 0.45 * fres) * (0.28 + 0.72 * lit);
               if (rip > 0) b += (rip > 1.5 ? 1.5 : rip) * 1.9;
-              b *= bright * edgeY * EDGEX[i];
+              // depth cue: the far side of the cloth sinks into the dark
+              let fog = (zz - 5.0) * 0.50;
+              if (fog > 0) b *= 1 - 0.28 * (fog > 1 ? 1 : fog);
+              b *= 1.12 * bright * edgeY * EDGEX[i];
 
               // colour: only dim folds take the base tint, ridges go silver
               const mixT = d2smooth(0.10, 0.55, b * cScale + colorShift * grad * 0.25);
@@ -1274,6 +1328,21 @@ void main(){
       };
     }
 
+    // Try every WebGL context variant on its own fresh canvas and hand back the
+    // winner. Cheap machines can be refused on 'high-performance' or on a large
+    // canvas, so a smaller canvas is one of the things this ladder buys.
+    function createDrapeLadder() {
+      for (const [name, opts] of GL_VARIANTS) {
+        if (!probeGL(opts)) continue;
+        const cv = document.createElement('canvas');
+        cv.id = NS + '-canvas';
+        cv.setAttribute('aria-hidden', 'true');
+        const d = createDrape(cv, opts);
+        if (d) return { canvas: cv, drape: d, variant: name };
+        cv.remove();
+      }
+      return null;
+    }
     // ----------------------------------------------------------------- styles
     function shellCss() {
       return `
@@ -1432,6 +1501,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
       let surfaceReady = false;
       let surfaceError = '';
       let renderMode = '';
+      let glVariant = '';
       let forced2D = false;
       let fallbacks = 0;
       let lastFrameAt = 0;
@@ -1457,7 +1527,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           el.textContent = '状态：已停用';
           if (row) row.classList.remove('err');
         } else if (surfaceReady) {
-          el.textContent = '状态：运行中 (' + (renderMode === '2d' ? 'Canvas 2D' : 'WebGL') + ')';
+          el.textContent = '状态：运行中 (' + (renderMode === '2d' ? 'Canvas 3D-lite' : 'WebGL') + ')';
           if (row) row.classList.remove('err');
         } else if (surfaceError) {
           el.textContent = '状态：已安全回滚 (' + surfaceError + ')';
@@ -1507,19 +1577,13 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         } catch { /* keep live value */ }
       }
 
-      // Which renderer to try. A canvas can only ever bind one context type,
-      // so WebGL is probed on a throwaway canvas: the real canvas is created
-      // only after the mode is known, and a failed probe never bricks it.
+      // Which renderer to try. WebGL itself is attempted by the ladder (fresh
+      // canvas + one context variant per step), so this only decides whether
+      // WebGL is even on the table.
       function chooseMode() {
         if (params.renderer === '2d') return '2d';
-        if (params.renderer === 'webgl') return 'webgl';
         if (forced2D) return '2d';
-        try {
-          const probe = document.createElement('canvas');
-          probe.width = 2; probe.height = 2;
-          const gl = probe.getContext('webgl') || probe.getContext('experimental-webgl');
-          return gl ? 'webgl' : '2d';
-        } catch { return '2d'; }
+        return 'webgl';
       }
 
       function newCanvas() {
@@ -1555,18 +1619,29 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         updateStatusUi();
 
         const mode = chooseMode();
-        canvas = newCanvas();
-        drape = mode === '2d' ? createDrape2D(canvas) : createDrape(canvas);
-        if (!drape && mode === 'webgl') {
-          // WebGL was advertised but the renderer died: the element is spent,
-          // build a fresh one for the 2D path instead of giving up.
-          canvas.remove();
+        canvas = null;
+        drape = null;
+        glVariant = '';
+        if (mode === 'webgl') {
+          // low-spec first steps included: some drivers refuse 'high-performance'
+          // or refuse the real canvas size, and either way we want the 3D look
+          const picked = createDrapeLadder();
+          if (picked) {
+            canvas = picked.canvas;
+            drape = picked.drape;
+            glVariant = picked.variant;
+          }
+        }
+        if (!drape) {
+          // no WebGL variant came up (or 2D was pinned): one clean canvas for
+          // the Canvas renderer — a canvas that failed WebGL cannot host 2D
+          canvas?.remove();
           canvas = newCanvas();
           drape = createDrape2D(canvas);
           if (drape) {
             forced2D = true;
             fallbacks++;
-            console.warn('[dshxiaxue] webgl init fail -> canvas 2d fallback');
+            if (mode === 'webgl') console.warn('[dshxiaxue] webgl init fail -> canvas 2d fallback');
           }
         }
         const perf = drape && drape.getPerf ? drape.getPerf() : { autoQ: 1, fps: 60, slow: 0, warm: 0 };
@@ -2213,7 +2288,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         getError: () => surfaceError,
         getStats: () => {
           const s = drape && drape.getStats ? drape.getStats() : { mode: renderMode || null };
-          return { ...s, renderMode, ready: surfaceReady, error: surfaceError, forced2D };
+          return { ...s, renderMode, glVariant, ready: surfaceReady, error: surfaceError, forced2D };
         },
         setRenderer: (mode) => {
           if (mode !== 'auto' && mode !== 'webgl' && mode !== '2d') return false;
