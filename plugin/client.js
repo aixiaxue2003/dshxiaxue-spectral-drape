@@ -45,7 +45,6 @@ window.__ModuleLoader__.load({
       zoom: 1,
       speed: 0.7,
       rippleStrength: 0.9,
-      critter: 1.0,
       intro: 0,
       quality: 1,
       fpsCap: 60,
@@ -79,7 +78,6 @@ window.__ModuleLoader__.load({
       ['zoom', '缩放', 0.4, 2.5, 0.001, 0.01, 'fold'],
       ['speed', '演化速度', 0, 2, 0.001, 0.01, 'motion'],
       ['rippleStrength', '涟漪力度', 0, 2, 0.001, 0.01, 'motion'],
-      ['critter', '小小', 0, 3, 0.001, 0.01, 'motion'],
       ['quality', '渲染精度', 0.5, 1.5, 0.01, 0.05, 'perf'],
       ['fpsCap', '帧率上限', 24, 60, 1, 1, 'perf'],
     ];
@@ -145,7 +143,6 @@ uniform float uTime, uSpeed, uRawTime;
 uniform vec3  uBase, uHi;
 uniform vec3  uMouse;
 uniform vec4  uRipples[10];
-uniform vec4  uCreature;
 uniform int   uRippleCount;
 varying vec3  vCol;
 varying float vAlpha;
@@ -218,19 +215,6 @@ float pitField(vec2 p, float rough, float t){
   return d;
 }
 
-// Something alive under the cloth: a soft elongated hump that pushes the
-// fabric up where it passes, with a trailing wake that wriggles.
-float creatureField(vec2 p, vec4 c){
-  vec2 d = p - c.xy;
-  float ca = cos(c.w), sa = sin(c.w);
-  vec2 q = vec2(d.x*ca + d.y*sa, -d.x*sa + d.y*ca);
-  // 小小: a tiny fish outline pressing up through the cloth, very faint
-  q.y += 0.006*sin(q.x*3.0 - uRawTime*0.7);
-  float body = exp(-(q.x*q.x*3.6 + q.y*q.y*5.2));
-  float tail = exp(-((q.x + 0.30)*(q.x + 0.30)*13.0 + q.y*q.y*16.0));
-  return (body + 0.40*tail) * c.z;
-}
-
 float height(vec2 p, float t, float ti){
   float warp  = 0.55*sin(p.y*uFreq*0.30 + t*0.045 + uSeed*2.0);
   float mainF = sin(p.x*uFreq*0.95 + warp + uSeed*2.0
@@ -241,7 +225,6 @@ float height(vec2 p, float t, float ti){
   h += 0.22*sin((p.x*0.3 + p.y*0.7)*uFreq*0.7 + t*0.055 + uSeed*1.3);
   h += uPit * foldLayer2(p, t);
   if (uDent > 0.001) h += uDent * pitField(p, uRough, t);
-  h += creatureField(p, uCreature);
   h += rippleField(p, ti);
   return h;
 }
@@ -326,117 +309,6 @@ void main(){
 }
 `;
 
-    // 小小: a tiny fish that surfaces here and there under the cloth, like
-    // whack-a-mole — it rises, drifts a little, sinks, and pops up somewhere
-    // else. Each surfacing leaves a very light ripple. Shared by both
-    // renderers, so the WebGL and the Canvas 2D path behave identically.
-    function makeCritter(ripples) {
-      const creature = {
-        on: false, x: 0, y: 0, ang: 0, amp: 0, next: 60 + Math.random() * 240,
-        at: 0, spot: 0, turns: 3, until: 0, boost: 1, fixed: null, gone: false,
-        // per-visit phase for the surge. Must be a number: it used to be
-        // missing, which made Math.sin(NaN) poison x/y and blank the cloth.
-        seed: Math.random() * 6.2832,
-      };
-      function nextVisit(t) {
-        creature.next = t + 180 + Math.pow(Math.random(), 0.7) * 2400;
-      }
-      function surfRipple(t, amp) {
-        ripples.push({ x: creature.x, y: creature.y, t: t + 0.30, amp: amp });
-        if (ripples.length > 6) ripples.shift();
-      }
-      function placeCreature(t) {
-        creature.x = (Math.random() - 0.5) * 5.0;
-        creature.y = (Math.random() - 0.5) * 3.2;
-        creature.turns = 12 + Math.floor(Math.random() * 14);
-        creature.ang = Math.random() * Math.PI * 2;
-        creature.at = t;
-        creature.spot = 0;
-        creature.gone = false;
-        creature.seed = Math.random() * 6.2832;
-        surfRipple(t, 0.09);
-      }
-      // debug / preview hook: force a visit now (optional overrides)
-      function spawn(opts) {
-        creature.next = 0;
-        creature.on = false;
-        creature.boost = opts && opts.amp ? opts.amp : 1;
-        creature.fixed = opts || null;
-      }
-      function update(dt, t, base) {
-        if (!creature.on) {
-          if (t < creature.next) return;
-          creature.on = true;
-          const fx = creature.fixed;
-          if (fx) {
-            creature.x = typeof fx.x === 'number' ? fx.x : 0;
-            creature.y = typeof fx.y === 'number' ? fx.y : 0;
-            creature.ang = typeof fx.ang === 'number' ? fx.ang : 0;
-            creature.boost = fx.amp || 1;
-            creature.turns = 99;
-            creature.until = t + (typeof fx.life === 'number' ? fx.life : 20);
-            creature.at = t;
-            creature.spot = 0;
-            // the explicit visit must not keep the previous NaN/edge state
-            creature.seed = Math.random() * 6.2832;
-            surfRipple(t, 0.16);
-          } else {
-            creature.boost = 1;
-            creature.turns = 12 + Math.floor(Math.random() * 14);
-            creature.until = t + 600;
-            placeCreature(t);
-          }
-        }
-        // one beat: arch up (1.0s) -> push forward (7.0s) -> drop dead (0.18s)
-        // -> a ripple spreads from where it vanished -> reappear elsewhere
-        const RISE = 1.0, TRAVEL = 7.0, DROP = 0.18, GAP = 0.90;
-        const local = t - creature.at;
-        let env = 0;
-        if (local < RISE) env = local / RISE;
-        else if (local < RISE + TRAVEL) env = 1;
-        else if (local < RISE + TRAVEL + DROP) env = 1 - (local - RISE - TRAVEL) / DROP;
-        // the hump crawls forward while it is up; it surges and eases,
-        // never a constant cruise
-        const surge = 0.60 + 1.00 * (0.5 + 0.5 * Math.sin(t * 0.55 + creature.seed * 1.7));
-        creature.x += Math.cos(creature.ang) * 0.42 * surge * dt * env;
-        creature.y += Math.sin(creature.ang) * 0.33 * surge * dt * env;
-
-        if (!creature.gone && local >= RISE + TRAVEL + DROP) {
-          creature.gone = true;
-          surfRipple(t + 0.04, 0.40);       // the splash it leaves behind
-        }
-        creature.amp = base * 0.32 * (creature.boost || 1) * Math.max(0, env);
-
-        if (local >= RISE + TRAVEL + DROP + GAP) {
-          creature.gone = false;
-          if (creature.fixed) {
-            if (t > creature.until) {
-              creature.on = false;
-              creature.amp = 0;
-              nextVisit(t);
-              return;
-            }
-            creature.at = t;
-            creature.x += Math.cos(creature.ang) * 0.6;
-            creature.y += Math.sin(creature.ang) * 0.45;
-            creature.x = Math.max(-2.8, Math.min(2.8, creature.x));
-            creature.y = Math.max(-1.9, Math.min(1.9, creature.y));
-            creature.ang += (Math.random() - 0.5) * 1.6;
-          } else {
-            creature.spot++;
-            if (creature.spot > creature.turns) {
-              creature.on = false;
-              creature.amp = 0;
-              nextVisit(t);
-              return;
-            }
-            placeCreature(t);
-          }
-        }
-      }
-      return { creature, update, spawn };
-    }
-
     // --------------------------------------------------------------- renderer
     // A 2×2 canvas is enough to ask a driver whether it will give us WebGL at
     // all, but the *real* canvas can also fail on size/memory. So every variant
@@ -504,7 +376,7 @@ void main(){
       gl.useProgram(prog);
 
       const U = {};
-      ['uRes','uPointSize','uSoftness','uBrightness','uColorShift','uThreads','uAmp','uFreq','uWidth','uDepth','uSeed','uPit','uDent','uRough','uCreature',
+      ['uRes','uPointSize','uSoftness','uBrightness','uColorShift','uThreads','uAmp','uFreq','uWidth','uDepth','uSeed','uPit','uDent','uRough',
        'uPitch','uYaw','uRoll','uZoom','uTime','uSpeed','uRawTime','uBase','uHi','uMouse','uRipples','uRippleCount'].forEach(
         (n) => { U[n] = gl.getUniformLocation(prog, n); });
 
@@ -536,8 +408,6 @@ void main(){
       const state = { W: 0, H: 0, dpr: 1, params: normalize(null), time: 0, ripT: 0 };
       const ripples = [];
       const rippleBuf = new Float32Array(40);
-      const critter = makeCritter(ripples);
-      const creature = critter.creature;
 
       const perf = { autoQ: 1, fps: 60, slow: 0, warm: 0, lastQ: 0 };
       perf.warm = performance.now();
@@ -621,7 +491,6 @@ void main(){
         state.time += dt;
         // ripple age rides on the speed slider; the cloth keeps its own clock
         state.ripT += dt * (0.35 + 0.9 * p.speed);
-        critter.update(dt, state.time, state.params.critter);
         resize();
         const W = state.W, H = state.H;
         const bg = hex2rgb(p.bgColor);
@@ -687,7 +556,6 @@ void main(){
         gl.uniform3f(U.uBase, b[0], b[1], b[2]);
         gl.uniform3f(U.uHi, hi[0], hi[1], hi[2]);
         gl.uniform3f(U.uMouse, 0, 0, 0);   // hover does nothing; click ripples only
-        gl.uniform4f(U.uCreature, creature.x, creature.y, creature.amp, creature.ang);
 
         const buf = rippleBuf;
         buf.fill(0);
@@ -713,11 +581,10 @@ void main(){
       }
 
       // debug / preview hook: force a visit now (optional overrides for checking)
-      return { mode: 'webgl', render, resize, setParams, rippleAt, spawnCreature: critter.spawn, dispose, getFps: () => perf.fps, getPerf: () => perf,
+      return { mode: 'webgl', render, resize, setParams, rippleAt, dispose, getFps: () => perf.fps, getPerf: () => perf,
         getStats: () => ({
           mode: 'webgl', points: count, cols, rows,
           canvas: [state.W, state.H], fps: perf.fps, autoQ: perf.autoQ,
-          creature: { on: creature.on, amp: creature.amp, x: creature.x, y: creature.y },
         }) };
     }
 
@@ -908,8 +775,6 @@ void main(){
         cols: 0, rows: 0,
       };
       const ripples = [];
-      const critter = makeCritter(ripples);
-      const creature = critter.creature;
       const perf = {
         autoQ: 1, fps: 60, slow: 0, warm: performance.now(), lastQ: 0,
         ms: 0, n: 0, samples: new Float32Array(600),
@@ -1044,7 +909,6 @@ void main(){
           state.time += dt;
           state.ripT += dt * (0.35 + 0.9 * p.speed);
           state.flowT += dt * (0.35 + 0.9 * p.speed);
-          critter.update(dt, state.time, p.critter);
           resize();
           ensureField();
           const W = state.W, H = state.H, aspect = state.aspect;
@@ -1192,23 +1056,7 @@ void main(){
                 rip += D2_LUT.crest[(u * 128) | 0] * RIPA[r];
               }
 
-              // 小小: a hump pressing up through the cloth
-              let ch = 0;
-              if (creature.amp > 0.0005) {
-                const dx = wx - creature.x, dy = wy - creature.y;
-                if (dx * dx + dy * dy < 0.6) {
-                  const ca = Math.cos(creature.ang), sa = Math.sin(creature.ang);
-                  let qx = dx * ca + dy * sa;
-                  let qy = -dx * sa + dy * ca;
-                  qy += 0.006 * Math.sin(qx * 3.0 - state.ripT * 0.7);
-                  const body = qx * qx * 3.6 + qy * qy * 5.2;
-                  const tail = (qx + 0.30) * (qx + 0.30) * 13.0 + qy * qy * 16.0;
-                  if (body < 9) ch += Math.exp(-body) * creature.amp;
-                  if (tail < 9) ch += 0.40 * Math.exp(-tail) * creature.amp;
-                }
-              }
-
-              const z = (h + rip + ch) * depthAmp;
+              const z = (h + rip) * depthAmp;
               const rpx = r00 * wx + r01 * wy + r02 * z;
               const rpy = r10 * wx + r11 * wy + r12 * z;
               const rpz = r20 * wx + r21 * wy + r22 * z;
@@ -1315,7 +1163,6 @@ void main(){
         mode: '2d',
         render, resize, setParams,
         rippleAt,
-        spawnCreature: critter.spawn,
         dispose,
         getFps: () => perf.fps,
         getPerf: () => perf,
@@ -1323,7 +1170,6 @@ void main(){
           mode: '2d', points: state.cols * state.rows, cols: state.cols, rows: state.rows,
           ms: perf.ms, p95: perf95(), frames: perf.n, autoQ: perf.autoQ,
           canvas: [state.W, state.H], bakeMs: state.bakeMs || 0,
-          creature: { on: creature.on, amp: creature.amp, x: creature.x, y: creature.y },
         }),
       };
     }
@@ -1657,7 +1503,6 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         if (renderMode === '2d' && params.renderer === 'auto') forced2D = true;
         drape.setParams(params);
         drape.resize();
-        window.__sdrapeSpawnCreature = () => { try { drape?.spawnCreature(); } catch { /* disposed */ } };
         window.__sdrapeSignOff = () => playSignOff();
         const root = document.getElementById('root');
         const host = document.body || document.documentElement;
@@ -1835,7 +1680,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           `<button type="button" class="sdp-save">保存参数</button>` +
           `<button type="button" class="sdp-rand" title="让所有数值慢慢漂移">随机</button>` +
           `<button type="button" class="sdp-exit" title="播放离场动画">离开</button></div>` +
-          `<p class="sdp-note">参数即时生效并自动保存；「随机」开着时数值会自己慢慢漂移。布下偶尔游过的小鱼叫「小小」，按 Ctrl+Alt+X 可以直接叫它出来。</p>`;
+          `<p class="sdp-note">参数即时生效并自动保存；「随机」开着时数值会自己慢慢漂移。</p>`;
 
         (document.body || document.documentElement).append(btn, panel);
 
@@ -1936,10 +1781,6 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           if (e.ctrlKey && e.altKey && e.code === 'KeyD') {
             e.preventDefault();
             setOpen(!panelOpen);
-          }
-          if (e.ctrlKey && e.altKey && e.code === 'KeyX') {
-            e.preventDefault();
-            if (drape) drape.spawnCreature({ x: -1.0, y: 0.25, ang: -0.4, speed: 0.14, amp: 2.0, life: 14 });
           }
         });
         on(panel.querySelector('.sdp-close'), 'click', () => setOpen(false));
