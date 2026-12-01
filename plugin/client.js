@@ -1239,10 +1239,11 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         let started = false, waited = 0, calm = 0;
         const appReady = () => {
           const elapsed = performance.now() - mountedAt;
-          if (elapsed > 5000) return true;            // never stay black forever
+          // short leash: a boot that never settles must not hold a black screen
+          if (elapsed > 1800) return true;
           const root = document.getElementById('root');
           return !!(root && root.childElementCount > 0) && waited > 3 &&
-            elapsed > 650 && calm >= 3;
+            elapsed > 650 && calm >= 2;
         };
 
         function layout() {
@@ -1379,6 +1380,8 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
         }
 
         layout();
+        // absolute failsafe: whatever happens, the curtain lifts within 7.5s
+        window.setTimeout(() => { if (!done) close(); }, 7500);
         window.addEventListener('resize', layout);
         window.addEventListener('pointerdown', close, true);
         window.addEventListener('keydown', close, true);
