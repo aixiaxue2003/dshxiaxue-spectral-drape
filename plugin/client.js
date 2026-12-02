@@ -30,14 +30,15 @@ window.__ModuleLoader__.load({
       brightness: 1,
       colorShift: 0.3,
       dprCap: 2,
-      threads: 1.5,
-      amplitude: 1.2,
-      frequency: 1.1,
+      threads: 1.1,
+      amplitude: 0.9,
+      frequency: 0.5,
       width: 2.05,
-      depth: 1.0,
+      depth: 0.8,
       seed: 0,
-      foldB: 0.9,
-      rough: 0.8,
+      foldB: 0.15,
+      dent: 0.5,
+      rough: 0.65,
       pitch: -34,
       yaw: -22,
       roll: 0,
@@ -72,6 +73,7 @@ window.__ModuleLoader__.load({
       ['depth', '深度', 0, 1.6, 0.001, 0.01, 'fold'],
       ['seed', '种子', 0, 10, 0.01, 0.05, 'fold'],
       ['foldB', '交叉褶', 0, 1.2, 0.001, 0.01, 'fold'],
+      ['dent', '坑洞', 0, 1.2, 0.001, 0.01, 'fold'],
       ['rough', '不规则', 0, 1, 0.001, 0.01, 'fold'],
       ['pitch', '俯仰', -80, 80, 0.1, 1, 'fold'],
       ['yaw', '偏航', -80, 80, 0.1, 1, 'fold'],
@@ -164,7 +166,7 @@ precision highp float;
 attribute vec2 aGrid;
 uniform vec2  uRes;
 uniform float uPointSize, uSoftness, uBrightness, uColorShift;
-uniform float uThreads, uAmp, uFreq, uWidth, uDepth, uSeed, uPit, uRough;
+uniform float uThreads, uAmp, uFreq, uWidth, uDepth, uSeed, uPit, uDent, uRough;
 uniform float uPitch, uYaw, uRoll, uZoom;
 uniform float uTime, uSpeed, uRawTime;
 uniform vec3  uBase, uHi;
@@ -224,6 +226,24 @@ float vnoise(vec2 p){
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+// Irregular pits instead of regular dunes: a warped low-frequency field decides
+// where the cloth sags, a second field cuts isolated deep hollows. Nothing
+// repeats like the old sin ridges, so the depth changes hollow to hollow.
+float pitField(vec2 p, float rough, float t){
+  vec2 q = p*0.78 + uSeed*1.3;
+  // the field travels slowly, and the warp that shapes it drifts at a
+  // different rate: hollows deform in place instead of bobbing up and down
+  q += vec2(sin(t*0.006), cos(t*0.004)) * (0.5 + 0.5*rough);
+  // one noise sample split into a two-axis warp: same look, half the cost
+  float w = vnoise(q*0.55 + vec2(3.1 + t*0.0035, 9.7 + t*0.003)) - 0.5;
+  q += w * (0.55 + 1.5*rough) * vec2(0.92, -0.72);
+  float broad = vnoise(q*0.85 + vec2(1.7 + t*0.002, 4.4 - t*0.0013));
+  float pits  = vnoise(q*1.75 + vec2(21.0 - t*0.0016, 3.0 + t*0.002));
+  float d = (broad - 0.5) * 1.5;
+  d -= (1.0 - smoothstep(0.12, 0.60, pits)) * (0.75 + 1.15*rough);
+  return d;
+}
+
 float height(vec2 p, float t, float ti){
   float warp  = 0.55*sin(p.y*uFreq*0.30 + t*0.045 + uSeed*2.0);
   float mainF = sin(p.x*uFreq*0.95 + warp + uSeed*2.0
@@ -233,6 +253,7 @@ float height(vec2 p, float t, float ti){
   float h = 0.95*mainF + 0.24*cross + 0.022*ribs;
   h += 0.22*sin((p.x*0.3 + p.y*0.7)*uFreq*0.7 + t*0.055 + uSeed*1.3);
   h += uPit * foldLayer2(p, t);
+  if (uDent > 0.001) h += uDent * pitField(p, uRough, t);
   h += rippleField(p, ti);
   return h;
 }
@@ -397,7 +418,7 @@ void main(){
       gl.useProgram(prog);
 
       const U = {};
-      ['uRes','uPointSize','uSoftness','uBrightness','uColorShift','uThreads','uAmp','uFreq','uWidth','uDepth','uSeed','uPit','uRough',
+      ['uRes','uPointSize','uSoftness','uBrightness','uColorShift','uThreads','uAmp','uFreq','uWidth','uDepth','uSeed','uPit','uDent','uRough',
        'uPitch','uYaw','uRoll','uZoom','uTime','uSpeed','uRawTime','uBase','uHi','uMouse','uRipples','uRippleCount'].forEach(
         (n) => { U[n] = gl.getUniformLocation(prog, n); });
 
@@ -541,6 +562,7 @@ void main(){
         const wAmp = 1 + wv * 0.16 * os(0.019, 2.2);
         const wFreq = 1 + wv * 0.12 * os(0.015, 4.1);
         const wWidth = 1 + wv * 0.08 * os(0.012, 0.3);
+        const wDent = wv * 0.12 * os(0.016, 2.9);
         const wRough = wv * 0.15 * os(0.018, 1.7);
         const wSpeed = 1 + wv * 0.25 * os(0.014, 3.9);
         const wColor = wv * 0.12 * os(0.02, 5.7);
@@ -558,6 +580,7 @@ void main(){
         gl.uniform1f(U.uDepth, p.depth);
         gl.uniform1f(U.uSeed, p.seed);
         gl.uniform1f(U.uPit, p.foldB);
+        gl.uniform1f(U.uDent, Math.min(1.5, Math.max(0, p.dent + wDent)));
         gl.uniform1f(U.uRough, Math.min(1, Math.max(0, p.rough + wRough)));
         gl.uniform1f(U.uPitch, p.pitch + wPitch);
         gl.uniform1f(U.uYaw, p.yaw + wYaw);
@@ -699,11 +722,29 @@ void main(){
       return 0.78 * a + 0.40 * b;
     }
 
+    // Irregular pits: a warped low-frequency field decides where the cloth
+    // sags, a second field cuts isolated deep hollows (t = 0, so the slow
+    // drift terms are folded into the seed instead of animated here).
+    function d2pits(px, py, P) {
+      const rough = P.rough, seed = P.seed;
+      const bx = px * 0.78 + seed * 1.3;
+      const by = py * 0.78 + seed * 1.3 + (0.5 + 0.5 * rough);
+      const w = d2noise(bx * 0.55 + 3.1, by * 0.55 + 9.7) - 0.5;
+      const k = 0.55 + 1.5 * rough;
+      const qx = bx + w * k * 0.92;
+      const qy = by + w * k * -0.72;
+      const broad = d2noise(qx * 0.85 + 1.7, qy * 0.85 + 4.4);
+      const pits = d2noise(qx * 1.75 + 21.0, qy * 1.75 + 3.0);
+      return (broad - 0.5) * 1.5 - (1 - d2smooth(0.12, 0.60, pits)) * (0.75 + 1.15 * rough);
+    }
+
     // Baked part of the height field: only the cheap-but-expensive noise layers
     // (pit/fold crinkles). The big folds are evaluated live in d2dynamic() so
     // the cloth really folds in depth instead of sliding a baked picture around.
     function d2height(px, py, P) {
-      return P.pit * d2fold2(px, py, P);
+      let h = P.pit * d2fold2(px, py, P);
+      if (P.dent > 0.001) h += P.dent * d2pits(px, py, P);
+      return h;
     }
 
     // Live folds: the shader's sine layers plus their analytic slopes, which is
@@ -739,7 +780,7 @@ void main(){
     function d2fieldKey(P, aspect) {
       return [
         P.width.toFixed(3), aspect.toFixed(3), P.freq.toFixed(3),
-        P.threads.toFixed(3), P.pit.toFixed(3),
+        P.threads.toFixed(3), P.pit.toFixed(3), P.dent.toFixed(3),
         P.rough.toFixed(3), P.seed.toFixed(2),
       ].join('|');
     }
@@ -760,10 +801,7 @@ void main(){
       let k = 0;
       for (let j = 0; j < TH; j++) {
         const py = sy[j] * P.width;
-        for (let i = 0; i < TW; i++, k++) {
-          const px = sx[i] * P.width * aspect;
-          h[k] = d2height(px, py, P);
-        }
+        for (let i = 0; i < TW; i++, k++) h[k] = d2height(sx[i] * P.width * aspect, py, P);
       }
       const dpx = (2 * span * P.width * aspect) / (TW - 1);
       const dpy = (2 * span * P.width) / (TH - 1);
@@ -860,7 +898,7 @@ void main(){
         const p = state.params;
         const P = {
           width: p.width, freq: p.frequency, threads: p.threads,
-          pit: p.foldB, rough: p.rough, seed: p.seed,
+          pit: p.foldB, dent: p.dent, rough: p.rough, seed: p.seed,
         };
         state.P = P;
         const key = d2fieldKey(P, state.aspect);
@@ -1057,7 +1095,7 @@ void main(){
               const gxb = gxT[c0] * w00 + gxT[c0 + 1] * w10 + gxT[rowB + ci] * w01 + gxT[rowB + ci + 1] * w11;
               const gyb = gyT[c0] * w00 + gyT[c0 + 1] * w10 + gyT[rowB + ci] * w01 + gyT[rowB + ci + 1] * w11;
               d2dynamic(wx, wy, P, tDyn);
-              const h = hb + D2_DYN.h;
+              let h = hb + D2_DYN.h;
 
               // interaction field: click rings only. Hovering the cloth does
               // nothing on purpose — the pointer used to push a soft bump and
@@ -1439,7 +1477,10 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
               params.schema = 6;
             }
             // this round: the shallow round pits become deep dune hollows
-            if (parsed && parsed.schema === 6) params.schema = 7;
+            if (parsed && parsed.schema === 6) {
+              params.dent = 0.5;
+              params.schema = 7;
+            }
           }
           enabled = localStorage.getItem(LS_ON) !== 'false';
         } catch { /* storage may be blocked */ }
