@@ -49,6 +49,9 @@ window.__ModuleLoader__.load({
       quality: 1,
       fpsCap: 60,
       wander: 0,
+      // low / mid / high: internal buffer + point budget. mid is the default:
+      // the low tier was sharp enough to be unreadable on a normal screen.
+      preset: 'mid',
       // 'auto' uses WebGL and drops to the Canvas 2D renderer when WebGL is
       // unavailable or dies; 'webgl' / '2d' pin one renderer (testing, and a
       // machine whose GPU stack is known to be broken).
@@ -57,25 +60,25 @@ window.__ModuleLoader__.load({
 
     // [key, label, min, max, sliderStep, fineStep, section]
     const SLIDERS = [
-      ['density', '密度', 0.4, 3, 0.001, 0.01, 'dots'],
-      ['pointSize', '点大小', 0.15, 2, 0.001, 0.01, 'dots'],
+      ['density', '密度', 0.4, 2.2, 0.001, 0.01, 'dots'],
+      ['pointSize', '点大小', 0.15, 1.2, 0.001, 0.01, 'dots'],
       ['softness', '柔和度', 0, 1, 0.001, 0.01, 'dots'],
-      ['brightness', '亮度', 0.2, 2.5, 0.001, 0.01, 'dots'],
+      ['brightness', '亮度', 0.2, 1.8, 0.001, 0.01, 'dots'],
       ['colorShift', '色彩偏移', 0, 1, 0.001, 0.01, 'dots'],
       ['dprCap', '像素比上限', 1, 3, 0.01, 0.05, 'dots'],
-      ['threads', '丝束', 0.2, 3, 0.001, 0.01, 'fold'],
-      ['amplitude', '振幅', 0, 3, 0.001, 0.01, 'fold'],
-      ['frequency', '频率', 0.2, 4, 0.001, 0.01, 'fold'],
-      ['width', '宽度', 0.3, 5, 0.001, 0.01, 'fold'],
-      ['depth', '深度', 0, 2.5, 0.001, 0.01, 'fold'],
+      ['threads', '丝束', 0.2, 2.4, 0.001, 0.01, 'fold'],
+      ['amplitude', '振幅', 0, 2.2, 0.001, 0.01, 'fold'],
+      ['frequency', '频率', 0.2, 3, 0.001, 0.01, 'fold'],
+      ['width', '宽度', 0.3, 3.2, 0.001, 0.01, 'fold'],
+      ['depth', '深度', 0, 1.6, 0.001, 0.01, 'fold'],
       ['seed', '种子', 0, 10, 0.01, 0.05, 'fold'],
-      ['foldB', '交叉褶', 0, 1.5, 0.001, 0.01, 'fold'],
-      ['dent', '坑洞', 0, 1.5, 0.001, 0.01, 'fold'],
+      ['foldB', '交叉褶', 0, 1.2, 0.001, 0.01, 'fold'],
+      ['dent', '坑洞', 0, 1.2, 0.001, 0.01, 'fold'],
       ['rough', '不规则', 0, 1, 0.001, 0.01, 'fold'],
       ['pitch', '俯仰', -80, 80, 0.1, 1, 'fold'],
       ['yaw', '偏航', -80, 80, 0.1, 1, 'fold'],
       ['roll', '旋转', -180, 180, 0.1, 1, 'fold'],
-      ['zoom', '缩放', 0.4, 2.5, 0.001, 0.01, 'fold'],
+      ['zoom', '缩放', 0.55, 2, 0.001, 0.01, 'fold'],
       ['speed', '演化速度', 0, 2, 0.001, 0.01, 'motion'],
       ['rippleStrength', '涟漪力度', 0, 2, 0.001, 0.01, 'motion'],
       ['quality', '渲染精度', 0.5, 1.5, 0.01, 0.05, 'perf'],
@@ -91,6 +94,28 @@ window.__ModuleLoader__.load({
     };
 
     const SECTIONS = { dots: '点阵与颜色', fold: '褶皱与视角', motion: '速度与交互', perf: '性能' };
+
+    // Three tiers instead of one squeezed low tier. 'budget' is the internal
+    // pixel count for WebGL (CSS scales the canvas up), 'points' the dot cap.
+    const PRESETS = Object.freeze({
+      low:  { label: '低配', budget: 640000,  points: 24000 },
+      mid:  { label: '中配', budget: 1400000, points: 34000 },
+      high: { label: '高配', budget: 2400000, points: 46000 },
+    });
+    const presetOf = (p) => PRESETS[p && p.preset] || PRESETS.mid;
+
+    // Density used to be a raw grid multiplier, so anything above ~1 was
+    // swallowed by the point cap and the slider looked dead. Now the slider
+    // maps across the whole point budget at any window aspect.
+    const DENSITY_MIN = 0.4, DENSITY_MAX = 2.2;
+    function gridForDensity(density, aspect, maxPts) {
+      const d = Math.min(DENSITY_MAX, Math.max(DENSITY_MIN, density));
+      const s = (d - DENSITY_MIN) / (DENSITY_MAX - DENSITY_MIN);
+      const pts = Math.max(900, Math.round(maxPts * Math.pow(s, 1.55)));
+      let rows = Math.max(8, Math.round(Math.sqrt(pts / Math.max(0.35, aspect))));
+      let cols = Math.max(8, Math.round(pts / rows));
+      return { cols, rows };
+    }
 
     function clamp(value, min, max, fallback) {
       const n = Number(value);
@@ -108,6 +133,10 @@ window.__ModuleLoader__.load({
         }
         if (key === 'wander') { out.wander = raw.wander > 0.5 ? 1 : 0; continue; }
         if (key === 'intro') { out.intro = raw.intro > 0.5 ? 1 : 0; continue; }
+        if (key === 'preset') {
+          out.preset = (raw.preset === 'low' || raw.preset === 'high') ? raw.preset : 'mid';
+          continue;
+        }
         if (key === 'renderer') {
           out.renderer = (raw.renderer === 'webgl' || raw.renderer === '2d') ? raw.renderer : 'auto';
           continue;
@@ -428,9 +457,10 @@ void main(){
         const p = state.params;
         const cssW = Math.max(1, window.innerWidth), cssH = Math.max(1, window.innerHeight);
         const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * perf.autoQ;
-        // low-spec on purpose: a background dot field does not need 1080p of
-        // buffer, and a smaller canvas is what lets weak GPUs come up at all
-        const budget = 640000 * q * q;
+        // the preset decides the internal buffer: a background dot field does
+        // not need native resolution, and a smaller canvas is what lets weak
+        // GPUs come up at all
+        const budget = presetOf(p).budget * q * q;
         let scale = Math.min(window.devicePixelRatio || 1, p.dprCap, Math.sqrt(budget / (cssW * cssH)));
         scale = Math.max(0.4, scale);
         const W = Math.max(1, Math.floor(cssW * scale));
@@ -512,15 +542,9 @@ void main(){
 
         const aspect = W / H;
         const q = Math.max(0.35, Math.min(1.5, p.quality || 1));
-        let colsN = Math.max(8, Math.round(120 * p.density * aspect));
-        let rowsN = Math.max(8, Math.round(120 * p.density));
-        // dot count follows the quality slider only; auto quality trims pixels
-        const maxPts = 24000 * q * q;
-        if (colsN * rowsN > maxPts) {
-          const k = Math.sqrt(maxPts / (colsN * rowsN));
-          colsN = Math.max(8, Math.floor(colsN * k));
-          rowsN = Math.max(8, Math.floor(rowsN * k));
-        }
+        const maxPts = Math.round(presetOf(p).points * q * q);
+        const grid = gridForDensity(p.density, aspect, maxPts);
+        const colsN = grid.cols, rowsN = grid.rows;
         rebuildGrid(colsN, rowsN);
 
 
@@ -953,14 +977,9 @@ void main(){
 
           // ---- grid (same density law as the WebGL grid, capped harder)
           const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * (perf.autoQ || 1);
-          let cols = Math.max(8, Math.round(120 * p.density * aspect));
-          let rows = Math.max(8, Math.round(120 * p.density));
-          const maxPts = Math.min(MAXP, Math.round(23000 * q * q));
-          if (cols * rows > maxPts) {
-            const kk = Math.sqrt(maxPts / (cols * rows));
-            cols = Math.max(8, Math.floor(cols * kk));
-            rows = Math.max(8, Math.floor(rows * kk));
-          }
+          const maxPts = Math.min(MAXP, Math.round(Math.min(26000, presetOf(p).points) * q * q));
+          const grid = gridForDensity(p.density, aspect, maxPts);
+          let cols = grid.cols, rows = grid.rows;
           if (cols > MAXCOL) cols = MAXCOL;
           if (rows > MAXCOL) rows = MAXCOL;
           state.cols = cols; state.rows = rows;
@@ -1328,6 +1347,13 @@ body:not([data-ds-dark-theme]) #${NS}-canvas { display: none; }
 #${NS}-panel .sdp-switch input { width: 14px; height: 14px; accent-color: #7c5cff; cursor: pointer; }
 #${NS}-panel .sdp-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 0 0 8px; font-size: 10px; color: #8c8ca6; }
 #${NS}-panel .sdp-status.err { color: #f2a6a6; }
+#${NS}-panel .sdp-presets { display: flex; gap: 5px; margin: 2px 0 8px; }
+#${NS}-panel .sdp-presets button {
+  flex: 1; padding: 4px 0; border-radius: 7px; border: 1px solid rgba(255,255,255,.14);
+  background: rgba(255,255,255,.05); color: #c9c9dc; font-size: 10px; cursor: pointer;
+}
+#${NS}-panel .sdp-presets button:hover { background: rgba(124,92,255,.18); border-color: rgba(124,92,255,.45); }
+#${NS}-panel .sdp-presets button.on { background: rgba(124,92,255,.30); border-color: rgba(157,132,255,.75); color: #fff; }
 #${NS}-panel .sdp-retry { padding: 2px 8px; border-radius: 6px; border: 1px solid rgba(160,140,255,.35); background: rgba(124,92,255,.14); color: #dcd4ff; font-size: 10px; cursor: pointer; }
 #${NS}-panel .sdp-retry:hover { background: rgba(124,92,255,.28); border-color: rgba(160,140,255,.6); }
 #${NS}-panel .sdp-colors { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 7px; margin: 6px 0 2px; }
@@ -1412,9 +1438,12 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           el.textContent = '状态：已停用';
           if (row) row.classList.remove('err');
         } else if (surfaceReady) {
+          const pr = presetOf(params);
+          const st = drape && drape.getStats ? drape.getStats() : null;
+          const buf = st && st.canvas ? ' ' + st.canvas[0] + '×' + st.canvas[1] : '';
           el.textContent = renderMode === '2d'
-            ? '状态：运行中 (Canvas 3D-lite · webgl 失败: ' + (glFail || 'unknown') + ')': 
-            '状态：运行中 (WebGL)';
+            ? '状态：' + pr.label + ' · Canvas' + buf + ' · webgl 失败: ' + (glFail || 'unknown')
+            : '状态：' + pr.label + ' · WebGL' + buf;
           if (row) row.classList.remove('err');
         } else if (surfaceError) {
           el.textContent = '状态：已安全回滚 (' + surfaceError + ')';
@@ -1715,6 +1744,9 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           `<button class="sdp-close" type="button" aria-label="关闭">×</button></div>` +
           `<label class="sdp-switch"><input type="checkbox" id="${NS}-enabled"> 启用帷幕</label>` +
           `<div class="sdp-status"><span id="${NS}-status">状态：初始化中…</span><button type="button" class="sdp-retry" id="${NS}-retry">重试挂载</button></div>` +
+          `<div class="sdp-presets" id="${NS}-presets">` +
+          Object.keys(PRESETS).map((k) => `<button type="button" data-preset="${k}">${PRESETS[k].label}</button>`).join('') +
+          `</div>` +
           `<div class="sdp-sec">${SECTIONS.dots}</div>` +
           `<div class="sdp-colors">` +
           `<div><label for="${NS}-baseColor">主体颜色</label><input type="color" id="${NS}-baseColor" data-color="baseColor"></div>` +
@@ -1742,8 +1774,24 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
           });
           const eb = panel.querySelector(`#${NS}-enabled`);
           if (eb) eb.checked = enabled;
+          syncPreset();
         };
         syncInputs();
+
+        function syncPreset() {
+          panel.querySelectorAll('[data-preset]').forEach((b) => {
+            b.classList.toggle('on', b.dataset.preset === params.preset);
+          });
+        }
+        panel.querySelectorAll('[data-preset]').forEach((b) => {
+          on(b, 'click', () => {
+            params.preset = b.dataset.preset;
+            syncPreset();
+            if (drape) { drape.setParams(params); drape.resize(); }
+            save();
+            updateStatusUi();
+          });
+        });
 
         const enabledBox = panel.querySelector(`#${NS}-enabled`);
         if (enabledBox) {
@@ -2196,7 +2244,7 @@ body:not([data-ds-dark-theme]) #${NS}-splash { display: none; }
     exports.inject = [];
     // Both renderers are exported so app/index2d.html (and the test harness)
     // can drive the Canvas 2D drape directly, without the DSH shell.
-    exports.__internals = { createDrape, createDrapeLadder, createDrape2D, probeGL, GL_VARIANTS, normalize, DEFAULTS, SLIDERS, SECTIONS };
+    exports.__internals = { createDrape, createDrapeLadder, createDrape2D, probeGL, GL_VARIANTS, normalize, DEFAULTS, SLIDERS, SECTIONS, PRESETS };
     exports.apply = function apply(ctx) {
       // A page can re-apply the bundle without unloading the previous instance
       // (HMR, edits, reinstalls). Stop the old one first: stacked rAF loops
