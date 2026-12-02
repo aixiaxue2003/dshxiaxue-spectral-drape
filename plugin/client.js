@@ -31,16 +31,16 @@ window.__ModuleLoader__.load({
       colorShift: 0.3,
       dprCap: 2,
       threads: 1.2,
-      amplitude: 1.5,
-      frequency: 1.0,
-      width: 2.05,
-      depth: 1.2,
+      amplitude: 1.35,
+      frequency: 0.6,
+      width: 2.2,
+      depth: 1.05,
       seed: 0,
       foldB: 0.15,
       dent: 0.42,
       rough: 0.65,
-      pitch: -34,
-      yaw: -22,
+      pitch: -44,
+      yaw: -26,
       roll: 0,
       zoom: 1,
       speed: 0.7,
@@ -327,7 +327,7 @@ void main(){
   // slope compression: on a near-edge-on panel the lattice squeezes together,
   // so the dots there must grow or the bands read as gaps
   float steep = clamp(1.0 - abs(n.z), 0.0, 1.0);
-  float size = uPointSize * 6.0 * (0.42 + 1.15*clamp(b,0.0,1.5)) * (0.85 + 1.0*steep) * (uRes.y/1080.0) * perspNorm;
+  float size = uPointSize * 6.0 * (0.42 + 1.15*clamp(b,0.0,1.5)) * (0.9 + 0.55*steep) * (uRes.y/1080.0) * perspNorm;
   gl_PointSize = clamp(size, 0.65, 40.0);
 
   float edge = smoothstep(0.0, 0.06, min(min(aGrid.x,1.0-aGrid.x), min(aGrid.y,1.0-aGrid.y)));
@@ -550,6 +550,8 @@ void main(){
         state.time += dt;
         // ripple age rides on the speed slider; the cloth keeps its own clock
         state.ripT += dt * (0.35 + 0.9 * p.speed);
+        // intro camera: pulls back out of the cloth over ~3s after mount
+        state.introT = (state.introT || 0) + dt;
         resize();
         const W = state.W, H = state.H;
         const bg = hex2rgb(p.bgColor);
@@ -584,10 +586,17 @@ void main(){
         const wColor = wv * 0.12 * os(0.02, 5.7);
         const wSize = 1 + wv * 0.08 * os(0.022, 6.3);
 
+        // ---- intro camera move: start swung away, close in and dark, then
+        // settle into the resting view over ~3s (reference clip's opening)
+        let ik = (state.introT || 0) / 3.0;
+        if (ik > 1) ik = 1;
+        ik = ik * ik * (3 - 2 * ik);
+        const iOut = 1 - ik;
+
         gl.uniform2f(U.uRes, W, H);
         gl.uniform1f(U.uPointSize, p.pointSize * wSize);
         gl.uniform1f(U.uSoftness, p.softness);
-        gl.uniform1f(U.uBrightness, p.brightness);
+        gl.uniform1f(U.uBrightness, p.brightness * (0.20 + 0.80 * ik));
         gl.uniform1f(U.uColorShift, Math.min(1, Math.max(0, p.colorShift + wColor)));
         gl.uniform1f(U.uThreads, p.threads);
         gl.uniform1f(U.uAmp, p.amplitude * wAmp);
@@ -598,10 +607,10 @@ void main(){
         gl.uniform1f(U.uPit, p.foldB);
         gl.uniform1f(U.uDent, Math.min(1.5, Math.max(0, p.dent + wDent)));
         gl.uniform1f(U.uRough, Math.min(1, Math.max(0, p.rough + wRough)));
-        gl.uniform1f(U.uPitch, p.pitch + wPitch);
-        gl.uniform1f(U.uYaw, p.yaw + wYaw);
-        gl.uniform1f(U.uRoll, p.roll + wRoll);
-        gl.uniform1f(U.uZoom, p.zoom * wZoom);
+        gl.uniform1f(U.uPitch, p.pitch + wPitch - iOut * 38);
+        gl.uniform1f(U.uYaw, p.yaw + wYaw + iOut * 52);
+        gl.uniform1f(U.uRoll, p.roll + wRoll - iOut * 14);
+        gl.uniform1f(U.uZoom, p.zoom * wZoom * (1 + iOut * 1.6));
         gl.uniform1f(U.uTime, state.time);
         gl.uniform1f(U.uSpeed, p.speed * wSpeed);
         gl.uniform1f(U.uRawTime, state.ripT);
@@ -991,6 +1000,8 @@ void main(){
           state.time += dt;
           state.ripT += dt * (0.35 + 0.9 * p.speed);
           state.flowT += dt * (0.35 + 0.9 * p.speed);
+          // intro camera: pulls back out of the cloth over ~3s after mount
+          state.introT = (state.introT || 0) + dt;
           resize();
           ensureField();
           const W = state.W, H = state.H, aspect = state.aspect;
@@ -1013,13 +1024,17 @@ void main(){
           state.wanderAmt = (state.wanderAmt || 0) +
             ((p.wander > 0.5 ? 1 : 0) - (state.wanderAmt || 0)) * Math.min(1, dt * 1.1);
           const wv = state.wanderAmt, wt = state.time;
-          const pitch = p.pitch + wv * 7 * Math.sin(wt * 0.021 + 1.1);
-          const yaw = p.yaw + wv * 9 * Math.sin(wt * 0.017 + 3.4);
-          const roll = p.roll + wv * 6 * Math.sin(wt * 0.013 + 5.2);
-          const zoom = p.zoom * (1 + wv * 0.07 * Math.sin(wt * 0.011 + 0.7));
+          let ik = (state.introT || 0) / 3.0;
+          if (ik > 1) ik = 1;
+          ik = ik * ik * (3 - 2 * ik);
+          const iOut = 1 - ik;
+          const pitch = p.pitch + wv * 7 * Math.sin(wt * 0.021 + 1.1) - iOut * 38;
+          const yaw = p.yaw + wv * 9 * Math.sin(wt * 0.017 + 3.4) + iOut * 52;
+          const roll = p.roll + wv * 6 * Math.sin(wt * 0.013 + 5.2) - iOut * 14;
+          const zoom = p.zoom * (1 + wv * 0.07 * Math.sin(wt * 0.011 + 0.7)) * (1 + iOut * 1.6);
           const amp = p.amplitude * (1 + wv * 0.16 * Math.sin(wt * 0.019 + 2.2))
             * (1 + 0.05 * Math.sin(state.flowT * 0.20));
-          const bright = p.brightness;
+          const bright = p.brightness * (0.20 + 0.80 * ik);
           const depth = p.depth;
 
           // ---- camera folded into one matrix (Ry * Rx * Rz, as the shader)
@@ -1179,7 +1194,7 @@ void main(){
               if (lb >= D2.LEVELS) lb = D2.LEVELS - 1;
 
               const steep = 1 - Math.abs(nz);
-              let size = sizeBase * (0.42 + 1.15 * (b > 1.5 ? 1.5 : b)) * (0.85 + 1.0 * steep) * fz;
+              let size = sizeBase * (0.42 + 1.15 * (b > 1.5 ? 1.5 : b)) * (0.9 + 0.55 * steep) * fz;
               if (size < 0.65) size = 0.65; else if (size > 9) size = 9;
 
               PX[nd] = scrX; PY[nd] = scrY; PS[nd] = size;
