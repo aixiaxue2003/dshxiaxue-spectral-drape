@@ -37,7 +37,7 @@ window.__ModuleLoader__.load({
       depth: 0.8,
       seed: 0,
       foldB: 0.15,
-      dent: 0.5,
+      dent: 0.42,
       rough: 0.65,
       pitch: -34,
       yaw: -22,
@@ -239,9 +239,18 @@ float pitField(vec2 p, float rough, float t){
   q += w * (0.55 + 1.5*rough) * vec2(0.92, -0.72);
   float broad = vnoise(q*0.85 + vec2(1.7 + t*0.002, 4.4 - t*0.0013));
   float pits  = vnoise(q*1.75 + vec2(21.0 - t*0.0016, 3.0 + t*0.002));
-  float d = (broad - 0.5) * 1.5;
-  d -= (1.0 - smoothstep(0.12, 0.60, pits)) * (0.75 + 1.15*rough);
-  return d;
+  // every hollow gets its own depth instead of one stamped value...
+  float depth = (0.35 + 1.45 * broad) * (0.55 + 0.9 * rough);
+  // ...and a wide, squared falloff, so the hollow eases in over the whole
+  // noise range instead of ending on a crater rim
+  float hollow = 1.0 - smoothstep(0.08, 0.88, pits);
+  hollow *= hollow;
+  return (broad - 0.5) * 1.2 - hollow * depth;
+}
+
+// The hollow's own contribution, so its floor can be shaded by real depth.
+float pitFieldVal(vec2 p, float t){
+  return uDent > 0.001 ? uDent * pitField(p, uRough, t) : 0.0;
 }
 
 float height(vec2 p, float t, float ti){
@@ -266,6 +275,7 @@ void main(){
 
   float t = uTime * uSpeed + uSeed*7.0;
   float ti = uRawTime;
+  float pit0 = pitFieldVal(p, t);
   float h0 = height(p, t, ti);
   float h = h0 * uDepth;
 
@@ -299,6 +309,9 @@ void main(){
   float facing = clamp(rn.z*0.9 + 0.42, 0.0, 1.0);
   float lit = smoothstep(0.30, 0.62, facing);
   float b = 0.05 + (0.16 + 0.62*pow(diff, 1.2) + 0.45*fres) * (0.28 + 0.72*lit);
+  // a hollow's floor loses a little light with depth: 30%, smoothstepped
+  float sink = clamp(-pit0 * 0.9, 0.0, 1.0);
+  b *= 1.0 - 0.30 * (sink * sink * (3.0 - 2.0 * sink));
   // expanding rings catch the light: water crests read as bright arcs
   float rip = rippleField(p, ti);
   b += clamp(rip, 0.0, 1.5) * 1.9;
@@ -735,7 +748,10 @@ void main(){
       const qy = by + w * k * -0.72;
       const broad = d2noise(qx * 0.85 + 1.7, qy * 0.85 + 4.4);
       const pits = d2noise(qx * 1.75 + 21.0, qy * 1.75 + 3.0);
-      return (broad - 0.5) * 1.5 - (1 - d2smooth(0.12, 0.60, pits)) * (0.75 + 1.15 * rough);
+      const depth = (0.35 + 1.45 * broad) * (0.55 + 0.9 * rough);
+      let hollow = 1 - d2smooth(0.08, 0.88, pits);
+      hollow *= hollow;
+      return (broad - 0.5) * 1.2 - hollow * depth;
     }
 
     // Baked part of the height field: only the cheap-but-expensive noise layers
@@ -794,6 +810,7 @@ void main(){
       const h = new Float32Array(TW * TH);
       const gx = new Float32Array(TW * TH);
       const gy = new Float32Array(TW * TH);
+      const pitArr = new Float32Array(TW * TH);
       const sx = new Float32Array(TW);
       const sy = new Float32Array(TH);
       for (let i = 0; i < TW; i++) sx[i] = (-PAD + (span * i) / (TW - 1)) * 2 - 1;
@@ -801,7 +818,11 @@ void main(){
       let k = 0;
       for (let j = 0; j < TH; j++) {
         const py = sy[j] * P.width;
-        for (let i = 0; i < TW; i++, k++) h[k] = d2height(sx[i] * P.width * aspect, py, P);
+        for (let i = 0; i < TW; i++, k++) {
+          const px = sx[i] * P.width * aspect;
+          h[k] = d2height(px, py, P);
+          pitArr[k] = P.dent > 0.001 ? P.dent * d2pits(px, py, P) : 0;
+        }
       }
       const dpx = (2 * span * P.width * aspect) / (TW - 1);
       const dpy = (2 * span * P.width) / (TH - 1);
@@ -817,7 +838,7 @@ void main(){
           gy[idx] = (h[j1 * TW + i] - h[j0 * TW + i]) * idy;
         }
       }
-      return { h, gx, gy, key: d2fieldKey(P, aspect) };
+      return { h, gx, gy, pit: pitArr, key: d2fieldKey(P, aspect) };
     }
 
     // Pure Canvas 2D drape. Same interface as createDrape() so the controller
@@ -1030,7 +1051,7 @@ void main(){
 
           // ---- field sampling window (drift stays inside the baked padding)
           const field = state.field;
-          const hT = field.h, gxT = field.gx, gyT = field.gy;
+          const hT = field.h, gxT = field.gx, gyT = field.gy, pitT = field.pit;
           const TW = D2.TEX_W, TH = D2.TEX_H;
           const span = 1 + 2 * D2.PAD;
           const uScale = (TW - 1) / span, vScale = (TH - 1) / span;
@@ -1092,6 +1113,7 @@ void main(){
               const w01 = (1 - fx) * fy, w11 = fx * fy;
               // baked crinkles (drift slowly) + live folds (really fold)
               const hb = hT[c0] * w00 + hT[c0 + 1] * w10 + hT[rowB + ci] * w01 + hT[rowB + ci + 1] * w11;
+              const pitS = pitT[c0] * w00 + pitT[c0 + 1] * w10 + pitT[rowB + ci] * w01 + pitT[rowB + ci + 1] * w11;
               const gxb = gxT[c0] * w00 + gxT[c0 + 1] * w10 + gxT[rowB + ci] * w01 + gxT[rowB + ci + 1] * w11;
               const gyb = gyT[c0] * w00 + gyT[c0 + 1] * w10 + gyT[rowB + ci] * w01 + gyT[rowB + ci + 1] * w11;
               d2dynamic(wx, wy, P, tDyn);
@@ -1136,6 +1158,9 @@ void main(){
               if (lit < 0) lit = 0; else if (lit > 1) lit = 1;
               lit = lit * lit * (3 - 2 * lit);
               let b = 0.05 + (0.16 + 0.62 * d12 + 0.45 * fres) * (0.28 + 0.72 * lit);
+              let sink = -pitS * 0.9;
+              if (sink > 1) sink = 1; else if (sink < 0) sink = 0;
+              b *= 1 - 0.30 * (sink * sink * (3 - 2 * sink));
               if (rip > 0) b += (rip > 1.5 ? 1.5 : rip) * 1.9;
               // depth cue: the far side of the cloth sinks into the dark
               let fog = (zz - 5.0) * 0.50;
