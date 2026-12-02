@@ -25,16 +25,16 @@ window.__ModuleLoader__.load({
       hiColor: '#e9e2ff',
       bgColor: '#08090c',
       density: 2.0,
-      pointSize: 0.42,
+      pointSize: 0.62,
       softness: 0.55,
       brightness: 1,
       colorShift: 0.3,
       dprCap: 2,
-      threads: 1.1,
-      amplitude: 0.9,
-      frequency: 0.5,
+      threads: 1.2,
+      amplitude: 1.5,
+      frequency: 1.0,
       width: 2.05,
-      depth: 0.8,
+      depth: 1.2,
       seed: 0,
       foldB: 0.15,
       dent: 0.42,
@@ -99,8 +99,8 @@ window.__ModuleLoader__.load({
     // pixel count for WebGL (CSS scales the canvas up), 'points' the dot cap.
     const PRESETS = Object.freeze({
       low:  { label: '低配', budget: 640000,  points: 24000 },
-      mid:  { label: '中配', budget: 1400000, points: 34000 },
-      high: { label: '高配', budget: 2400000, points: 46000 },
+      mid:  { label: '中配', budget: 1400000, points: 46000 },
+      high: { label: '高配', budget: 2400000, points: 62000 },
     });
     const presetOf = (p) => PRESETS[p && p.preset] || PRESETS.mid;
 
@@ -191,9 +191,9 @@ float rippleField(vec2 p, float ti){
     // clicks stay in the field, so a new ring crosses the old ones and the
     // crests superpose where the fronts meet (interference), instead of one
     // click spraying three concentric rings.
-    float front = age * 2.35;
-    float crest = exp(-pow((d - front)*5.6, 2.0));
-    f += crest * exp(-age*1.45) * r.w * 1.15;
+    float front = age * 2.55;
+    float crest = exp(-pow((d - front)*6.4, 2.0));
+    f += crest * exp(-age*1.35) * r.w * 1.25;
   }
   return f;
 }
@@ -263,7 +263,7 @@ float height(vec2 p, float t, float ti){
   h += 0.22*sin((p.x*0.3 + p.y*0.7)*uFreq*0.7 + t*0.055 + uSeed*1.3);
   h += uPit * foldLayer2(p, t);
   if (uDent > 0.001) h += uDent * pitField(p, uRough, t);
-  h += rippleField(p, ti);
+  h += 0.32 * rippleField(p, ti);
   return h;
 }
 
@@ -308,13 +308,13 @@ void main(){
   float fres = pow(1.0 - clamp(abs(n.z), 0.0, 1.0), 3.0);
   float facing = clamp(rn.z*0.9 + 0.42, 0.0, 1.0);
   float lit = smoothstep(0.30, 0.62, facing);
-  float b = 0.05 + (0.16 + 0.62*pow(diff, 1.2) + 0.45*fres) * (0.28 + 0.72*lit);
+  float b = 0.15 + (0.16 + 0.62*pow(diff, 1.2) + 0.45*fres) * (0.28 + 0.72*lit);
   // a hollow's floor loses a little light with depth: 30%, smoothstepped
   float sink = clamp(-pit0 * 1.3, 0.0, 1.0);
   b *= 1.0 - 0.55 * (sink * sink * (3.0 - 2.0 * sink));
   // expanding rings catch the light: water crests read as bright arcs
   float rip = rippleField(p, ti);
-  b += clamp(rip, 0.0, 1.5) * 1.9;
+  b += clamp(rip, 0.0, 1.0) * 1.15;
   b *= uBrightness;
 
   float grad = clamp(0.5 + 0.5*sin(p.y*0.9 + uSeed*2.0 + t*0.25), 0.0, 1.0);
@@ -324,7 +324,10 @@ void main(){
 
   float persp = f / zz;
   float perspNorm = persp / (4.2 / 6.0);
-  float size = uPointSize * 6.0 * (0.42 + 1.15*clamp(b,0.0,1.5)) * (uRes.y/1080.0) * perspNorm;
+  // slope compression: on a near-edge-on panel the lattice squeezes together,
+  // so the dots there must grow or the bands read as gaps
+  float steep = clamp(1.0 - abs(n.z), 0.0, 1.0);
+  float size = uPointSize * 6.0 * (0.42 + 1.15*clamp(b,0.0,1.5)) * (0.85 + 1.0*steep) * (uRes.y/1080.0) * perspNorm;
   gl_PointSize = clamp(size, 0.65, 40.0);
 
   float edge = smoothstep(0.0, 0.06, min(min(aGrid.x,1.0-aGrid.x), min(aGrid.y,1.0-aGrid.y)));
@@ -998,7 +1001,7 @@ void main(){
 
           // ---- grid (same density law as the WebGL grid, capped harder)
           const q = Math.max(0.35, Math.min(1.5, p.quality || 1)) * (perf.autoQ || 1);
-          const maxPts = Math.min(MAXP, Math.round(Math.min(26000, presetOf(p).points) * q * q));
+          const maxPts = Math.min(MAXP, Math.round(Math.min(25000, presetOf(p).points) * q * q));
           const grid = gridForDensity(p.density, aspect, maxPts);
           let cols = grid.cols, rows = grid.rows;
           if (cols > MAXCOL) cols = MAXCOL;
@@ -1044,8 +1047,8 @@ void main(){
             const age = state.ripT - r.t;
             if (age < 0 || age > 2.6) continue;
             RIPX[nRip] = r.x; RIPY[nRip] = r.y;
-            RIPF[nRip] = age * 2.35;
-            RIPA[nRip] = Math.exp(-age * 1.45) * r.amp * 1.15;
+            RIPF[nRip] = age * 2.55;
+            RIPA[nRip] = Math.exp(-age * 1.35) * r.amp * 1.25;
             nRip++;
           }
 
@@ -1127,11 +1130,11 @@ void main(){
                 const dx = wx - RIPX[r], dy = wy - RIPY[r];
                 const d = Math.sqrt(dx * dx + dy * dy) - RIPF[r];
                 if (d < -0.85 || d > 0.85) continue;
-                const u = (d / 5.6 + 1) * 0.5;
+                const u = (d / 6.4 + 1) * 0.5;
                 rip += D2_LUT.crest[(u * 128) | 0] * RIPA[r];
               }
 
-              const z = (h + rip) * depthAmp;
+              const z = (h + rip * 0.32) * depthAmp;
               const rpx = r00 * wx + r01 * wy + r02 * z;
               const rpy = r10 * wx + r11 * wy + r12 * z;
               const rpz = r20 * wx + r21 * wy + r22 * z;
@@ -1157,11 +1160,11 @@ void main(){
               let lit = (facing - 0.30) * 3.125;
               if (lit < 0) lit = 0; else if (lit > 1) lit = 1;
               lit = lit * lit * (3 - 2 * lit);
-              let b = 0.05 + (0.16 + 0.62 * d12 + 0.45 * fres) * (0.28 + 0.72 * lit);
+              let b = 0.15 + (0.16 + 0.62 * d12 + 0.45 * fres) * (0.28 + 0.72 * lit);
               let sink = -pitS * 1.3;
               if (sink > 1) sink = 1; else if (sink < 0) sink = 0;
               b *= 1 - 0.55 * (sink * sink * (3 - 2 * sink));
-              if (rip > 0) b += (rip > 1.5 ? 1.5 : rip) * 1.9;
+              if (rip > 0) b += (rip > 1.0 ? 1.0 : rip) * 1.15;
               // depth cue: the far side of the cloth sinks into the dark
               let fog = (zz - 5.0) * 0.50;
               if (fog > 0) b *= 1 - 0.28 * (fog > 1 ? 1 : fog);
@@ -1175,7 +1178,8 @@ void main(){
               let lb = lev | 0;
               if (lb >= D2.LEVELS) lb = D2.LEVELS - 1;
 
-              let size = sizeBase * (0.42 + 1.15 * (b > 1.5 ? 1.5 : b)) * fz;
+              const steep = 1 - Math.abs(nz);
+              let size = sizeBase * (0.42 + 1.15 * (b > 1.5 ? 1.5 : b)) * (0.85 + 1.0 * steep) * fz;
               if (size < 0.65) size = 0.65; else if (size > 9) size = 9;
 
               PX[nd] = scrX; PY[nd] = scrY; PS[nd] = size;
