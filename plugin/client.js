@@ -310,8 +310,8 @@ void main(){
   float lit = smoothstep(0.30, 0.62, facing);
   float b = 0.05 + (0.16 + 0.62*pow(diff, 1.2) + 0.45*fres) * (0.28 + 0.72*lit);
   // a hollow's floor loses a little light with depth: 30%, smoothstepped
-  float sink = clamp(-pit0 * 0.9, 0.0, 1.0);
-  b *= 1.0 - 0.30 * (sink * sink * (3.0 - 2.0 * sink));
+  float sink = clamp(-pit0 * 1.3, 0.0, 1.0);
+  b *= 1.0 - 0.55 * (sink * sink * (3.0 - 2.0 * sink));
   // expanding rings catch the light: water crests read as bright arcs
   float rip = rippleField(p, ti);
   b += clamp(rip, 0.0, 1.5) * 1.9;
@@ -1158,9 +1158,9 @@ void main(){
               if (lit < 0) lit = 0; else if (lit > 1) lit = 1;
               lit = lit * lit * (3 - 2 * lit);
               let b = 0.05 + (0.16 + 0.62 * d12 + 0.45 * fres) * (0.28 + 0.72 * lit);
-              let sink = -pitS * 0.9;
+              let sink = -pitS * 1.3;
               if (sink > 1) sink = 1; else if (sink < 0) sink = 0;
-              b *= 1 - 0.30 * (sink * sink * (3 - 2 * sink));
+              b *= 1 - 0.55 * (sink * sink * (3 - 2 * sink));
               if (rip > 0) b += (rip > 1.5 ? 1.5 : rip) * 1.9;
               // depth cue: the far side of the cloth sinks into the dark
               let fog = (zz - 5.0) * 0.50;
