@@ -1,6 +1,6 @@
 {
   "name": "dsh-spectral-drape",
-  "version": "0.12.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Spectral Drape 光谱点阵帷幕 — a glowing dot-matrix curtain folding behind the DeepSeek Harness shell. WebGL point cloud with an automatic pure Canvas 2D fallback for machines where WebGL never comes up.",

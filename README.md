@@ -1,5 +1,7 @@
 # dshxiaxue · Spectral Drape（光谱点阵帷幕）
 
+**当前版本 2.0.0** · 2026-12-04
+
 给 DeepSeek Harness 铺一层会呼吸的 WebGL 点阵帷幕：规则点阵披在斜放的布面上，褶皱处压成发光的丝线，背光面沉进暗部。
 
 ![DSH 里的实际效果](assets/screenshots/01-app.png)
